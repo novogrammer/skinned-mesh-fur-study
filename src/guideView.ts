@@ -70,6 +70,14 @@ export function setupGuideInspector(view:ReturnType<typeof createGuideView>, bod
   const overlay = document.querySelector<SVGSVGElement>('#links')!
   const savedPosition = new THREE.Vector3(), savedTarget = new THREE.Vector3()
   const ray = new THREE.Raycaster()
+  let scale = 1
+  function rescale(value:number) {
+    savedPosition.multiplyScalar(value/scale)
+    savedTarget.multiplyScalar(value/scale)
+    scale = value
+    orbit.minDistance = (active ? .55 : 4)*scale
+    orbit.maxDistance = 18*scale
+  }
   let active = false
   let neighbors = view.relation()
   function describe() {
@@ -80,7 +88,7 @@ export function setupGuideInspector(view:ReturnType<typeof createGuideView>, bod
       ).join('')
     document.getElementById('overview')!.onclick = ()=>{
       orbit.target.set(0,0,0)
-      camera.position.set(0,0,10)
+      camera.position.set(0,0,10*scale)
       orbit.update()
       tracking = false
     }
@@ -92,7 +100,7 @@ export function setupGuideInspector(view:ReturnType<typeof createGuideView>, bod
   function focus(direction:THREE.Vector3) {
     tracking = true
     orbit.target.copy(view.root(view.selected))
-    camera.position.copy(orbit.target).addScaledVector(direction,1.55)
+    camera.position.copy(orbit.target).addScaledVector(direction,1.55*scale)
     orbit.update()
   }
   function setMode(mode:string) {
@@ -100,11 +108,11 @@ export function setupGuideInspector(view:ReturnType<typeof createGuideView>, bod
     if (links && !active) {
       savedPosition.copy(camera.position)
       savedTarget.copy(orbit.target)
-      orbit.minDistance = .55
+      orbit.minDistance = .55*scale
       describe()
       focus(new THREE.Vector3(.35,.15,1).normalize())
     } else if (!links && active) {
-      orbit.minDistance = 4
+      orbit.minDistance = 4*scale
       orbit.target.copy(savedTarget)
       camera.position.copy(savedPosition)
       orbit.update()
@@ -159,5 +167,5 @@ export function setupGuideInspector(view:ReturnType<typeof createGuideView>, bod
       line.setAttribute('y2',String(v))
     })
   }
-  return {setMode,update}
+  return {setMode,update,rescale}
 }

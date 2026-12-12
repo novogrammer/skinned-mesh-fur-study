@@ -6,6 +6,7 @@ const path = new THREE.CatmullRomCurve3([
   new V(0.76,-0.42,0), new V(0.15,0.15,-0.1), new V(-0.55,0.68,0),
   new V(-0.56,1.35,0.1), new V(-0.04,1.78,0.1), new V(0.65,1.72,0),
 ])
+export const tailLength = path.getLength()
 const joints = 14
 const sides = 64
 const steps = 160

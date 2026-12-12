@@ -3,7 +3,7 @@ import {
   cameraViewMatrix, float, mat3, positionWorld, smoothstep, texture, uniform, vec2, vec4,
 } from 'three/tsl'
 
-export function createLighting() {
+export function createLighting(scale: THREE.Node<'float'> & {value:number}) {
   const lighting = {
     sheen: uniform(.52), roughness: uniform(.45), shadow: uniform(.65)
   }
@@ -16,7 +16,16 @@ export function createLighting() {
   function setAngle(degrees:number) {
     const angle = THREE.MathUtils.degToRad(degrees)
     light.value.set(Math.sin(angle),1.1,Math.cos(angle)).normalize()
-    camera.position.copy(light.value).multiplyScalar(5)
+    resizeLight()
+  }
+  function resizeLight() {
+    const s = scale.value
+    camera.left = camera.bottom = -span*s/2
+    camera.right = camera.top = span*s/2
+    camera.near = s
+    camera.far = 9*s
+    camera.updateProjectionMatrix()
+    camera.position.copy(light.value).multiplyScalar(5*s)
     camera.lookAt(0,0,0)
     camera.updateMatrixWorld()
   }
@@ -26,13 +35,13 @@ export function createLighting() {
   const depthMap = texture(depth)
   function visibility() {
     // TSL render-target UVs start at the top left on both backends.
-    const local = lightView.mul(vec4(positionWorld,1))
+    const local = lightView.mul(vec4(positionWorld,1)).xyz.div(scale)
     const uv = local.xy.mul(vec2(1/span,-1/span)).add(.5)
-    const distance = local.z.negate().sub(camera.near)
+    const distance = local.z.negate().sub(1)
     let blocked: THREE.Node<'float'> = float(0)
     for (const x of [-.5,.5]) for (const y of [-.5,.5]) {
       const sample = depthMap.sample(uv.add(vec2(x/size,y/size))).r
-      const gap = distance.sub(sample.mul(camera.far-camera.near))
+      const gap = distance.sub(sample.mul(8))
       // Fade in absorption across the outer fibers instead of a binary cut.
       blocked = blocked.add(smoothstep(.009,.15,gap))
     }
@@ -58,5 +67,5 @@ export function createLighting() {
       fur.material = hair
     }
   }
-  return {lighting, lightDirection, visibility, setAngle, renderShadow}
+  return {lighting, lightDirection, visibility, setAngle, renderShadow, resizeLight}
 }

@@ -1,3 +1,4 @@
+import { gravity } from './physical'
 import { createGuideView } from './guideView'
 import { guideBindings, guideCount, guideStride, strandCount as count } from './guides'
 import { createLighting } from './lighting'
@@ -76,6 +77,12 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
     stiffness: uniform(150), damping: uniform(12), gravity: uniform(9.8),
     inertia: uniform(.75), wind: uniform(3)
   }
+  // Positions stay in bind-local coordinates. Convert SI acceleration back
+  // to local units once and remove the model scale from bone matrices below.
+  const physical = {
+    enabled: uniform(1), scale: uniform(1), frequencySquared: uniform(1),
+    dampingRatio: uniform(.4), drag: uniform(1), windSpeed: uniform(1)
+  }
   const grooming = {
     flow:uniform(.56), clumping:uniform(.44), frizz:uniform(.22),
     curl:uniform(.08), variation:uniform(.34)
@@ -144,13 +151,23 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
       const reset = dt.equal(0)
       const x = reset.select(axis.mul(len),state.xyz.sub(prev.xyz)).toVar()
       const v = reset.select(vec3(0),speed.xyz).toVar()
-      const travel = reset.select(vec3(0),parent.sub(prev.xyz)).mul(physics.inertia).mul(.25).toVar()
+      const si = physical.enabled.equal(1)
+      const travel = reset.select(vec3(0),parent.sub(prev.xyz)).mul(si.select(1,physics.inertia)).mul(.25).toVar()
       const gust = sin(clock.mul(2.4).add(root.w)).add(sin(clock.mul(4).add(root.y.mul(3))).mul(.35))
-      const force = vec3(physics.wind.mul(gust),physics.gravity.negate(),0).mul(len).mul(5).toVar()
+      const legacyForce = vec3(physics.wind.mul(gust),physics.gravity.negate(),0).mul(len).mul(5)
+      const wind = physical.windSpeed.mul(gust)
+      const acceleration = vec3(wind.mul(wind.abs()).mul(physical.drag),-gravity,0).div(physical.scale)
+      const force = si.select(acceleration,legacyForce).toVar()
       const step = dt.mul(.25)
-      const decay = exp(physics.damping.mul(step).negate())
-      const stiffness = physics.stiffness.mul(float(index+1).div(segments).oneMinus().mul(3).add(.8))
-      // Project each link back to its rest length and remove radial velocity.
+      const taper = float(index+1).div(segments).oneMinus().mul(3).add(.8)
+      // k/m varies as L^-4 at fixed diameter. Series springs share total
+      // compliance, with a stiffer root and a more flexible tip.
+      const omega2 = physical.frequencySquared.mul(lengthScale.div(hairLength).pow(4))
+        .mul(segments).mul(taper).toVar()
+      const stiffness = si.select(omega2,physics.stiffness.mul(taper)).toVar()
+      // Implicit spring/damper update stays bounded for short, stiff fibers.
+      const denominator = omega2.sqrt().mul(physical.dampingRatio).mul(2).add(omega2.mul(step)).mul(step).add(1)
+      const decay = si.select(float(1).div(denominator),exp(physics.damping.mul(step).negate())).toVar()
       for (let j=0; j<4; j++) {
         x.subAssign(travel)
         v.addAssign(force.add(axis.mul(len).sub(x).mul(stiffness)).mul(step))
@@ -191,7 +208,7 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
     coat:uniform(new THREE.Color()), band:uniform(new THREE.Color()), tip:uniform(new THREE.Color())
   }
   const {coat,band,tip} = uniforms
-  const {lighting, lightDirection, visibility, setAngle, renderShadow} = createLighting()
+  const {lighting, lightDirection, visibility, setAngle, renderShadow, resizeLight} = createLighting(physical.scale)
   function material(hair:boolean) {
     const m = new THREE.MeshBasicNodeMaterial({side:hair ? THREE.DoubleSide : THREE.FrontSide})
     const style = attribute('guideStyle','vec4')
@@ -200,7 +217,7 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
     const h = hair ? profile.x.div(segments) : float(0)
     const a = strand.y
     const p = positionGeometry
-    const view = mat3(modelViewMatrix)
+    const view = mat3(modelViewMatrix).mul(float(1).div(physical.scale))
     const N = view.mul(normalLocal).normalize()
     let highlight: THREE.Node<'float'> = float(0)
     if (hair) {
@@ -264,7 +281,7 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   function step(renderer:THREE.WebGPURenderer, delta:number) {
     body.updateMatrixWorld(true)
     body.skeleton.update()
-    matrices.forEach((m,i)=>m.fromArray(body.skeleton.boneMatrices!,i*16))
+    matrices.forEach((m,i)=>m.fromArray(body.skeleton.boneMatrices!,i*16).premultiply(body.bindMatrixInverse))
     dt.value = delta
     const key = [segments.value,lengthScale.value,flowMap.version,...Object.values(grooming).map(u=>u.value)].join(',')
     if (key !== lastShape) {
@@ -298,5 +315,5 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   function drawShadows(renderer:THREE.WebGPURenderer, scene:THREE.Scene) {
     if (lighting.shadow.value > 0) renderShadow(renderer,scene,body,fur)
   }
-  return {fur, guideView, uniforms, physics, grooming, lighting, setAngle, drawShadows, step, setDensity, configure}
+  return {fur, guideView, uniforms, physics, physical, resizeLight, grooming, lighting, setAngle, drawShadows, step, setDensity, configure}
 }
