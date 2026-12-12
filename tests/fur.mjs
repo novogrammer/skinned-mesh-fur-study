@@ -16,7 +16,10 @@ try {
     const chooseSize = async value=>page.locator('#sizes').getByText(value,{exact:true}).click()
     const model = page.locator('#model')
     const values = {}
-    for (const length of ['0.1','1','10','0.62']) {
+    const presets = ['0.1','0.3','1','3','10']
+    assert.deepEqual(await page.locator('#sizes button').allTextContents(),presets)
+    assert.equal(await page.locator('#meters').inputValue(),'1')
+    for (const length of presets) {
       await chooseSize(length)
       await page.waitForTimeout(400)
       await page.screenshot({path:'/tmp/'+mode+'-size-'+length+'.png'})
@@ -28,7 +31,8 @@ try {
     for (const [i,factor] of [1000,10,100].entries()) {
       assert.ok(Math.abs(values[1][i]/values['0.1'][i]/factor-1)<.01)
     }
-    assert.equal(await page.locator('#hairWidth').innerText(),'100.0 μm')
+    await chooseSize('1')
+    assert.equal(await page.locator('#hairWidth').innerText(),'161.3 μm')
     await page.getByText('毛並み',{exact:true}).click()
     await page.locator('#play').click()
     await page.screenshot({path:'/tmp/'+mode+'-groom.png'})
@@ -79,7 +83,7 @@ try {
     await model.selectOption('legacy')
     assert.equal(await page.locator('#meters').inputValue(),'6.19')
     await model.selectOption('si')
-    assert.equal(await page.locator('#meters').inputValue(),'0.62')
+    assert.equal(await page.locator('#meters').inputValue(),'1')
     await model.selectOption('legacy')
     await page.locator('[aria-controls=motion]').click()
     // Freeze the skeleton and isolate gravity. At zero gravity, wind and

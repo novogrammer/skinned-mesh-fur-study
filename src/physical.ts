@@ -1,7 +1,7 @@
 // SI units. One straight circular cantilever approximates each guide.
 // Expose its lumped mass, tip stiffness and viscous damping for inspection.
 export const gravity = 9.80665
-export const referenceLength = 0.62
+export const motionReferenceLength = 0.62
 export const airDensity = 1.225
 export const dragCoefficient = 1.2
 

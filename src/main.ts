@@ -1,7 +1,7 @@
 import './style.css'
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { fiberProperties, gravity, referenceLength } from './physical'
+import { fiberProperties, gravity, motionReferenceLength } from './physical'
 import { createTail, tailLength } from './tail'
 import { setupGuideInspector } from './guideView'
 import { guideCount } from './guides'
@@ -37,11 +37,11 @@ app.innerHTML = `
       <label class="row">計算方式<select id="model">
         <option value="si">実寸</option><option value="legacy">従来の動き</option>
       </select></label>
-      <label>モデル全長 <output></output><input type="range" id="meters" min="0.1" max="10" step="0.01" value="0.62"></label>
-      <div id="sizes"><button>0.1</button><button>0.62</button><button>1</button><button>6.19</button><button>10</button></div>
+      <label>モデル全長 <output></output><input type="range" id="meters" min="0.1" max="10" step="0.01" value="1"></label>
+      <div id="sizes"><button>0.1</button><button>0.3</button><button>1</button><button>3</button><button>10</button></div>
       <div class="dimensions"><span>基準毛長</span><b id="hairSize"></b><span>物理毛径</span><b id="hairWidth"></b></div>
       <details class="si" id="material"><summary>材料設定</summary>
-        <label>毛径（全長0.62 m時）<output></output><input type="range" min="20" max="200" value="100" id="diameter"></label>
+        <label>毛径（全長1 m時）<output></output><input type="range" min="32.26" max="322.58" step="0.01" value="161.29" id="diameter"></label>
         <label>材料密度 <output></output><input type="range" min="500" max="2500" step="50" value="1300" id="rho"></label>
         <label>ヤング率 <output></output><input type="range" min="0.1" max="10" step="0.1" value="3" id="young"></label>
       </details>
@@ -173,7 +173,7 @@ function selectColor(i:number){
   uniforms.tip.value.set(tip)
   colors.forEach((el,j)=>el.setAttribute('aria-pressed',String(i===j)))
 }
-let siLength = referenceLength
+let siLength = 1
 const model = document.querySelector<HTMLSelectElement>('#model')!
 const meters = document.querySelector<HTMLInputElement>('#meters')!
 const autoSpeed = document.querySelector<HTMLInputElement>('#autoSpeed')!
@@ -203,7 +203,7 @@ function dimensions(){
   physical.dampingRatio.value = read('ratio')
   physical.windSpeed.value = read('windSpeed')
   const fiberLength = uniforms.lengthScale.value*scale
-  const diameter = read('diameter')*1e-6*length/referenceLength
+  const diameter = read('diameter')*1e-6*length
   const props = fiberProperties(fiberLength,diameter,read('rho'),read('young')*1e9,read('ratio'))
   physical.frequencySquared.value = props.stiffness/props.mass
   physical.drag.value = props.drag
@@ -344,7 +344,7 @@ function updateStats(now:number) {
 }
 renderer.setAnimationLoop(now=>{
   const delta = playing ? THREE.MathUtils.clamp((now-last)/1000,0,0.06)*timeScale : 0
-  const auto = autoSpeed.checked && model.value==='si' ? Math.sqrt(referenceLength/meters.valueAsNumber) : 1
+  const auto = autoSpeed.checked && model.value==='si' ? Math.sqrt(motionReferenceLength/meters.valueAsNumber) : 1
   time += delta * motionSpeed * auto
   last = now
   uniforms.clock.value += delta
