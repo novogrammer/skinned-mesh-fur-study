@@ -24,6 +24,7 @@ app.innerHTML = `
     <div class="row"><strong>ファー</strong><button id="toggle" role="switch" aria-label="ファー" aria-checked="true"></button></div>
     <nav aria-label="設定">
       <button aria-controls="appearance" aria-pressed="true">見た目</button>
+      <button aria-controls="grooming" aria-pressed="false">毛並み</button>
       <button aria-controls="motion" aria-pressed="false">動き</button>
       <button aria-controls="structure" aria-pressed="false">構造</button>
     </nav>
@@ -31,6 +32,13 @@ app.innerHTML = `
     <label>毛の長さ <output></output><input type="range" min="1" max="40" value="22" id="length"></label>
     <label>密度 <output></output><input type="range" min="1" max="100" value="85" id="density"></label>
     <div class="row">カラー<div id="colors">${palettes.map(([name,c,b])=>`<button aria-label="${name}" title="${name}" style="background:linear-gradient(135deg,${c} 55%,${b} 55%)"></button>`).join('')}</div></div>
+    </div>
+    <div id="grooming" hidden>
+      <label>毛流れ <output></output><input type="range" min="0" max="100" value="56" id="flow"></label>
+      <label>毛束のまとまり <output></output><input type="range" min="0" max="100" value="44" id="clumping"></label>
+      <label>縮れ <output></output><input type="range" min="0" max="100" value="22" id="frizz"></label>
+      <label>カール <output></output><input type="range" min="0" max="100" value="8" id="curl"></label>
+      <label>長さのばらつき <output></output><input type="range" min="0" max="100" value="34" id="variation"></label>
     </div>
     <div id="motion" hidden>
       <label>硬さ <output></output><input type="range" min="40" max="400" value="150" id="stiffness"></label>
@@ -69,7 +77,7 @@ orbit.maxDistance = 18
 orbit.enableDamping = true
 const {mesh,animate} = createTail()
 scene.add(mesh)
-const {fur, uniforms, physics, step, setDensity, configure} = addFur(mesh)
+const {fur, uniforms, physics, grooming, step, setDensity, configure} = addFur(mesh)
 
 function resize(){
   const {clientWidth:w,clientHeight:h} = stage
@@ -122,6 +130,10 @@ function update(el:HTMLInputElement){
   } else if (el.id === 'density') {
     setDensity(value)
     text += '%'
+  } else if (Object.hasOwn(grooming,el.id)) {
+    grooming[el.id as keyof typeof grooming].value = value/100
+    text += '%'
+    if (!playing || el.id === 'variation') initialize = true
   } else if (el.id === 'speed') {
     motionSpeed = value
     text = value.toFixed(1)+'×'
@@ -162,15 +174,20 @@ toggle.onclick = ()=>setVisible(!fur.visible)
 play.onclick = ()=>setPlaying(!playing)
 document.querySelector<HTMLButtonElement>('#reset')!.onclick = reset
 reset()
-let last = performance.now(), sampleStart = last, frames = 0
+let last = performance.now(), sampleStart = 0, frames = -1
 const fps = document.getElementById('fps')!
 const vertices = document.getElementById('vertices')!
 const triangles = document.getElementById('triangles')!
 const calls = document.getElementById('calls')!
 let lastCount = -1
 function updateStats(now:number) {
+  // Exclude startup and shader compilation from the first FPS sample.
   frames++
-  if (now-sampleStart >= 500) {
+  if (frames === 1 && !sampleStart) {
+    sampleStart = now
+    frames = 0
+  }
+  if (sampleStart && now-sampleStart >= 500) {
     fps.textContent = String(Math.round(frames*1000/(now-sampleStart)))
     frames = 0
     sampleStart = now

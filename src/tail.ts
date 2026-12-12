@@ -70,3 +70,24 @@ export function createTail() {
   }
   return {mesh,animate}
 }
+
+// Interpolate the same frames used to build the mesh. Recover V from the
+// radial vector so triangles spanning the UV seam do not sample across the tail.
+export function createTailFrameSampler() {
+  const frames = Array.from({length:steps+1},(_,i)=>({
+    center:path.getPointAt(i/steps), tangent:path.getTangentAt(i/steps)
+  }))
+  const radial = new V(), side = new V(), front = new V(), z = new V(0,0,1)
+  return (p:THREE.Vector3,n:THREE.Vector3,uv:THREE.Vector2,tangent:THREE.Vector3)=>{
+    const u = uv.x*steps, i = Math.min(steps-1,Math.floor(u))
+    const a = frames[i], b = frames[i+1]
+    tangent.lerpVectors(a.tangent,b.tangent,u-i).normalize()
+    radial.lerpVectors(a.center,b.center,u-i).sub(p).negate()
+    side.crossVectors(tangent,z).normalize()
+    front.crossVectors(side,tangent)
+    uv.y = THREE.MathUtils.euclideanModulo(Math.atan2(radial.dot(front),radial.dot(side))/(2*Math.PI),1)
+    tangent.projectOnPlane(n)
+    if (tangent.lengthSq()<1e-8) tangent.copy(side).projectOnPlane(n)
+    tangent.normalize()
+  }
+}

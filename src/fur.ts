@@ -1,15 +1,17 @@
+import { createFlowMap, createClumpSampler } from './groom'
+import { createTailFrameSampler } from './tail'
 import * as THREE from 'three/webgpu'
 import {
   Fn, attribute, cos, exp, float, fract, instanceIndex, instancedArray, mat3,
   mix, modelViewMatrix, normalLocal, positionGeometry, positionLocal, sin,
-  smoothstep, textureLoad, int, ivec2, uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
+  smoothstep, texture, textureLoad, int, ivec2, uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl'
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js'
 
 const count = 65000
 
 // Each instance draws the same tapered ribbon. Its position is the skinning root.
-export function addFur(body: THREE.SkinnedMesh) {
+export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createFlowMap()) {
   const sampler = new MeshSurfaceSampler(body).build()
   const p = new THREE.Vector3(), n = new THREE.Vector3(), tex = new THREE.Vector2()
   const g = new THREE.InstancedBufferGeometry()
@@ -26,8 +28,10 @@ export function addFur(body: THREE.SkinnedMesh) {
   g.setAttribute('skinIndex',skin)
   const weight = perHair('skinWeight',4,6)
   const coords = perHair('uv',2,10), strand = perHair('strand',2,12)
-  // Two adjacent texels per strand: rest position + bone coordinate, groomed normal + length.
-  const roots = new Float32Array(512*256*4)
+  // Four texels per root: position/U, normal/length seed, tangent/V, clump/phase.
+  const roots = new Float32Array(1024*256*4)
+  const frame = createTailFrameSampler(), tangent = new THREE.Vector3()
+  const clump = createClumpSampler()
   const joints = body.skeleton.bones.length-1
   let seed = 123
   function random() {
@@ -42,15 +46,15 @@ export function addFur(body: THREE.SkinnedMesh) {
     normal.setXYZ(i,n.x,n.y,n.z)
     skin.setXYZW(i,bone,bone+1,0,0)
     weight.setXYZW(i,1-(u-bone),u-bone,0,0)
+    frame(p,n,tex,tangent)
     coords.setXY(i,tex.x,tex.y)
     const r = random(), a = random()*6.2832
     strand.setXY(i,r,a)
-    roots.set([p.x,p.y,p.z,u,
-      n.x+.26*Math.sin(p.y*8+p.x*5)+.31*Math.cos(a),
-      n.y-.18+.31*Math.sin(a),
-      n.z+.16*Math.cos(p.x*9)+.31*Math.sin(3*a), .56+.55*r],i*8)
+    const offset = clump(p,n)
+    roots.set([p.x,p.y,p.z,u, n.x,n.y,n.z,r,
+      tangent.x,tangent.y,tangent.z,tex.y, offset.x,offset.y,offset.z,a],i*16)
   }
-  const rest = new THREE.DataTexture(roots,512,256,THREE.RGBAFormat,THREE.FloatType)
+  const rest = new THREE.DataTexture(roots,1024,256,THREE.RGBAFormat,THREE.FloatType)
   rest.needsUpdate = true
   const maxSegments = 5
   const profile = [], indices = []
@@ -69,6 +73,11 @@ export function addFur(body: THREE.SkinnedMesh) {
     stiffness: uniform(150), damping: uniform(12), gravity: uniform(9.8),
     inertia: uniform(.75), wind: uniform(3)
   }
+  const grooming = {
+    flow:uniform(.56), clumping:uniform(.44), frizz:uniform(.22),
+    curl:uniform(.08), variation:uniform(.34)
+  }
+  const map = texture(flowMap)
   const clock = uniform(0)
   const matrices = body.skeleton.bones.map(()=>new THREE.Matrix4())
   const bones = uniformArray(matrices,'mat4' as const)
@@ -79,20 +88,35 @@ export function addFur(body: THREE.SkinnedMesh) {
     const velocities = instancedArray(count,'vec4')
     const anchors = instancedArray(count,'vec4')
     return Fn(()=>{
-      const coord = ivec2(int(instanceIndex.mod(256).mul(2)),int(instanceIndex.div(256)))
+      const coord = ivec2(int(instanceIndex.mod(256).mul(4)),int(instanceIndex.div(256)))
       const root = textureLoad(rest,coord)
       const guide = textureLoad(rest,coord.add(ivec2(1,0)))
+      const along = textureLoad(rest,coord.add(ivec2(2,0)))
+      const bundle = textureLoad(rest,coord.add(ivec2(3,0)))
+      const flow = map.sample(vec2(root.w.div(joints),along.w)).level(float(0)).rg.mul(2).sub(1)
+      const across = guide.xyz.cross(along.xyz)
+      const h = float(index+.5).div(segments)
+      const hairLength = lengthScale.mul(guide.w.mul(2).sub(1).mul(grooming.variation.mul(.85)).add(1))
+      const sweep = along.xyz.mul(flow.x).add(across.mul(flow.y))
+        .mul(grooming.flow).mul(h.mul(.8).add(1.05))
+      const curlAngle = h.mul(6.283185).add(along.w.mul(12.56637)).add(root.w)
+      const curl = along.xyz.mul(cos(curlAngle)).add(across.mul(sin(curlAngle))).mul(grooming.curl)
+      const phase = bundle.w.add(h.mul(guide.w.mul(14).add(4)))
+      const fuzz = along.xyz.mul(sin(phase)).add(across.mul(cos(phase.mul(1.7)))).mul(grooming.frizz)
+      const pull = bundle.xyz.div(hairLength.max(.1)).mul(h.add(.5)).mul(grooming.clumping).mul(1.7)
+      // Segment rest directions drive both the static pose and the spring targets.
+      const groom = guide.xyz.add(sweep).add(curl).add(fuzz).add(pull).toVar()
       const i = uint(root.w.min(joints-1))
       const left = bones.element(i), right = bones.element(i.add(1))
       const blend = root.w.sub(float(i))
       const point = vec4(root.xyz,1)
       const base = mix(left.mul(point).xyz,right.mul(point).xyz,blend)
-      const axis = mix(mat3(left).mul(guide.xyz),mat3(right).mul(guide.xyz),blend).normalize().toVar()
+      const axis = mix(mat3(left).mul(groom),mat3(right).mul(groom),blend).normalize().toVar()
       const parent = (index ? nodes[index-1].element(instanceIndex).xyz : base).toVar()
       const state = node.element(instanceIndex)
       const speed = velocities.element(instanceIndex)
       const prev = anchors.element(instanceIndex)
-      const len = lengthScale.mul(guide.w).div(segments).toVar()
+      const len = hairLength.div(segments).toVar()
       const reset = dt.equal(0)
       const x = reset.select(axis.mul(len),state.xyz.sub(prev.xyz)).toVar()
       const v = reset.select(vec3(0),speed.xyz).toVar()
@@ -190,5 +214,5 @@ export function addFur(body: THREE.SkinnedMesh) {
     debug.value = Number(inspect)
     setDensity(density)
   }
-  return {fur, uniforms, physics, step, setDensity, configure}
+  return {fur, uniforms, physics, grooming, step, setDensity, configure}
 }

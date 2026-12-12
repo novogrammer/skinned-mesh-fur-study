@@ -12,6 +12,20 @@ try {
     await page.waitForFunction(()=>document.querySelector('#fps').textContent !== '–',null,{timeout:10000})
     console.log(await page.locator('small').innerText(),await page.locator('#stats').innerText(),errors)
     if (mode==='webgl') assert.match(await page.locator('small').innerText(),/WebGL 2/)
+    await page.getByText('毛並み',{exact:true}).click()
+    await page.locator('#play').click()
+    await page.screenshot({path:'/tmp/'+mode+'-groom.png'})
+    const canvas = page.locator('canvas')
+    for (const id of ['flow','clumping','frizz','curl','variation']) {
+      const slider = page.locator('#'+id)
+      await slider.press('Home')
+      const before = await canvas.screenshot()
+      await slider.press('End')
+      assert.ok(!before.equals(await canvas.screenshot()),id+' must change the paused coat')
+      await slider.press('Home')
+    }
+    await page.locator('#reset').click()
+    assert.equal(await page.locator('#flow').inputValue(),'56')
     await page.getByText('動き',{exact:true}).click()
     // Freeze the skeleton and isolate gravity. At zero gravity, wind and
     // inertia, the ribbons should settle to a different pose than under load.
@@ -62,6 +76,7 @@ try {
     assert.equal(await page.locator('#inspect').isChecked(),false)
     assert.equal(await page.locator('#wind').inputValue(),'3')
     assert.equal(await page.locator('#speed').inputValue(),'1')
+    await page.getByText('毛並み',{exact:true}).click()
     await page.setViewportSize({width:390,height:844})
     await page.waitForTimeout(500)
     await page.screenshot({path:'/tmp/fur-'+mode+'-mobile.png'})
