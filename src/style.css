@@ -64,3 +64,10 @@ section{max-height:96dvh;overflow:auto}
  #stats{top:60px;gap:3px}
  section{max-height:124dvh}
 }
+#structure label{margin:18px 0}
+#structure select{border:1px solid #dfdcd5;background:white;border-radius:6px;padding:4px 10px;font:inherit}
+#structure input{appearance:auto;width:19px;height:19px;margin:0;accent-color:var(--accent)}
+#structure p{color:#736e65;font-size:12px;line-height:1.6;margin:0}
+@media(max-width:720px) and (orientation:portrait){
+ #structure label{margin:10px 0}
+}

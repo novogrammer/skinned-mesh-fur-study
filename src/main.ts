@@ -16,7 +16,7 @@ app.innerHTML = `
   <header><svg width="38" height="38" viewBox="0 0 38 38" fill="none" stroke="#ea682a" stroke-width="4" stroke-linecap="round">
   <path d="M3 25Q10 24 14 5 M8 31Q18 27 22 5 M16 33Q26 27 30 9 M26 33Q32 28 35 18"/></svg>
   <div><h1>Fur Study</h1><small>THREE.JS / SKINNED MESH</small></div></header>
-  <div id="stats" aria-label="描画統計" title="頂点数は本体と表示中の毛の合計。三角形数と描画回数には画面出力用の描画も含みます。">
+  <div id="stats" aria-label="描画統計" title="頂点数は本体と表示中の毛の合計。三角形数と描画回数には画面出力用の描画も含みます。ワイヤー表示は元の面数で集計します。">
     <span><b id="fps">–</b> FPS</span><span><b id="vertices"></b> 頂点</span>
     <span><b id="triangles"></b> 三角形</span><span><b id="calls"></b> Draw calls</span>
   </div>
@@ -25,6 +25,7 @@ app.innerHTML = `
     <nav aria-label="設定">
       <button aria-controls="appearance" aria-pressed="true">見た目</button>
       <button aria-controls="motion" aria-pressed="false">動き</button>
+      <button aria-controls="structure" aria-pressed="false">構造</button>
     </nav>
     <div id="appearance">
     <label>毛の長さ <output></output><input type="range" min="1" max="40" value="22" id="length"></label>
@@ -38,6 +39,13 @@ app.innerHTML = `
       <label>慣性 <output></output><input type="range" min="0" max="2" step="0.05" value="0.75" id="inertia"></label>
       <label>風 <output></output><input type="range" min="0" max="30" step="0.5" value="3" id="wind"></label>
       <label>動作速度 <output></output><input type="range" min="0" max="3" step="0.1" value="1" id="speed"></label>
+    </div>
+    <div id="structure" hidden>
+      <label class="row">セグメント数<select id="segments"><option>3</option><option>4</option><option>5</option></select></label>
+      <label class="row">物理演算<input type="checkbox" id="simulate" checked></label>
+      <label class="row">ワイヤーフレーム<input type="checkbox" id="wire"></label>
+      <label class="row">節点を表示<input type="checkbox" id="inspect"></label>
+      <p>節点表示では毛を最大800本に絞り、黄色で節の境目を示します。</p>
     </div>
     <div class="row footer"><button id="play"></button>
     <button id="reset"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>リセット</button></div>
@@ -61,7 +69,7 @@ orbit.maxDistance = 18
 orbit.enableDamping = true
 const {mesh,animate} = createTail()
 scene.add(mesh)
-const {fur, uniforms, physics, step, setDensity} = addFur(mesh)
+const {fur, uniforms, physics, step, setDensity, configure} = addFur(mesh)
 
 function resize(){
   const {clientWidth:w,clientHeight:h} = stage
@@ -77,7 +85,7 @@ resize()
 const toggle = document.querySelector<HTMLButtonElement>('#toggle')!
 const play = document.querySelector<HTMLButtonElement>('#play')!
 const colors = document.querySelectorAll<HTMLButtonElement>('#colors button')
-const sliders = document.querySelectorAll<HTMLInputElement>('input')
+const sliders = document.querySelectorAll<HTMLInputElement>('input[type=range]')
 const tabs = document.querySelectorAll<HTMLButtonElement>('nav button')
 tabs.forEach(tab=>tab.onclick = ()=>{
   tabs.forEach(button=>{
@@ -109,6 +117,7 @@ function update(el:HTMLInputElement){
   let text = el.value
   if (el.id === 'length') {
     uniforms.lengthScale.value = value/100
+    initialize = true
     text = (value/100).toFixed(2)
   } else if (el.id === 'density') {
     setDensity(value)
@@ -124,7 +133,20 @@ function update(el:HTMLInputElement){
   el.style.setProperty('--fill',100*(value-min)/(Number(el.max)-min)+'%')
 }
 let initialize = true
+const segments = document.querySelector<HTMLSelectElement>('#segments')!
+const simulate = document.querySelector<HTMLInputElement>('#simulate')!
+const wire = document.querySelector<HTMLInputElement>('#wire')!
+const inspect = document.querySelector<HTMLInputElement>('#inspect')!
+function structure(event?:Event){
+  configure(Number(segments.value),wire.checked,inspect.checked)
+  if (event?.target === segments || event?.target === simulate) initialize = true
+}
+for (const el of [segments,simulate,wire,inspect]) el.onchange = structure
 function reset(){
+  segments.value = '3'
+  simulate.checked = true
+  wire.checked = inspect.checked = false
+  structure()
   initialize = true
   orbit.reset()
   resize()
@@ -154,11 +176,14 @@ function updateStats(now:number) {
     sampleStart = now
   }
   const count = fur.visible ? fur.geometry.instanceCount : 0
-  if (count === lastCount) return
-  lastCount = count
-  const total = mesh.geometry.getAttribute('position').count + count*fur.geometry.getAttribute('profile').count
+  const total = mesh.geometry.getAttribute('position').count + count*(Number(segments.value)+1)*2
+  const key = wire.checked ? -total : total
+  if (lastCount === key) return
+  lastCount = key
   vertices.textContent = total.toLocaleString()
-  triangles.textContent = renderer.info.render.triangles.toLocaleString()
+  // r187 counts the six wire indices per triangle as two triangles.
+  const extra = wire.checked ? count*Number(segments.value)*2 : 0
+  triangles.textContent = (renderer.info.render.triangles-extra).toLocaleString()
   calls.textContent = String(renderer.info.render.drawCalls)
 }
 renderer.setAnimationLoop(now=>{
@@ -167,7 +192,7 @@ renderer.setAnimationLoop(now=>{
   last = now
   uniforms.clock.value += delta
   animate(time)
-  if (fur.visible && (initialize || delta > 0)) step(renderer,initialize ? 0 : delta)
+  if (fur.visible && (initialize || delta > 0)) step(renderer,initialize || !simulate.checked ? 0 : delta)
   initialize = false
   orbit.update()
   renderer.render(scene,camera)

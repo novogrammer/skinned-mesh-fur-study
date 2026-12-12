@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu'
 import {
   Fn, attribute, cos, exp, float, fract, instanceIndex, instancedArray, mat3,
   mix, modelViewMatrix, normalLocal, positionGeometry, positionLocal, sin,
-  smoothstep, uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
+  smoothstep, textureLoad, int, ivec2, uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl'
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js'
 
@@ -13,15 +13,21 @@ export function addFur(body: THREE.SkinnedMesh) {
   const sampler = new MeshSurfaceSampler(body).build()
   const p = new THREE.Vector3(), n = new THREE.Vector3(), tex = new THREE.Vector2()
   const g = new THREE.InstancedBufferGeometry()
-  function perHair(name:string, size:number, array: Float32Array | Uint16Array = new Float32Array(count*size)) {
-    const attr = new THREE.InstancedBufferAttribute(array,size)
+  // Keep the five joint streams plus the root, skin indices and profile
+  // within WebGPU's baseline limit of eight vertex buffers.
+  const data = new THREE.InstancedInterleavedBuffer(new Float32Array(count*14),14)
+  function perHair(name:string, size:number, offset:number) {
+    const attr = new THREE.InterleavedBufferAttribute(data,size,offset)
     g.setAttribute(name,attr)
     return attr
   }
-  const position = perHair('position',3), normal = perHair('normal',3)
-  const skin = perHair('skinIndex',4,new Uint16Array(count*4)), weight = perHair('skinWeight',4)
-  const coords = perHair('uv',2), strand = perHair('strand',2)
-  const roots = new Float32Array(count*4)
+  const position = perHair('position',3,0), normal = perHair('normal',3,3)
+  const skin = new THREE.InstancedBufferAttribute(new Uint16Array(count*4),4)
+  g.setAttribute('skinIndex',skin)
+  const weight = perHair('skinWeight',4,6)
+  const coords = perHair('uv',2,10), strand = perHair('strand',2,12)
+  // Two adjacent texels per strand: rest position + bone coordinate, groomed normal + length.
+  const roots = new Float32Array(512*256*4)
   const joints = body.skeleton.bones.length-1
   let seed = 123
   function random() {
@@ -37,19 +43,28 @@ export function addFur(body: THREE.SkinnedMesh) {
     skin.setXYZW(i,bone,bone+1,0,0)
     weight.setXYZW(i,1-(u-bone),u-bone,0,0)
     coords.setXY(i,tex.x,tex.y)
-    strand.setXY(i,random(),random()*6.2832)
-    p.toArray(roots,i*4)
-    roots[i*4+3] = u
+    const r = random(), a = random()*6.2832
+    strand.setXY(i,r,a)
+    roots.set([p.x,p.y,p.z,u,
+      n.x+.26*Math.sin(p.y*8+p.x*5)+.31*Math.cos(a),
+      n.y-.18+.31*Math.sin(a),
+      n.z+.16*Math.cos(p.x*9)+.31*Math.sin(3*a), .56+.55*r],i*8)
   }
-  g.setAttribute('profile',new THREE.Float32BufferAttribute([0,-1,0,1,.55,-.65,.55,.65,1,0],2))
-  g.setIndex([0,1,2,2,1,3,2,3,4])
-
-  // Transform feedback can only update the current instance. Keep the input
-  // and three state buffers within WebGL 2's minimum of four separate outputs.
-  const rest = instancedArray(roots,'vec4')
-  const previousRoot = instancedArray(count,'vec4')
-  const displacement = instancedArray(count,'vec4')
-  const velocity = instancedArray(count,'vec4')
+  const rest = new THREE.DataTexture(roots,512,256,THREE.RGBAFormat,THREE.FloatType)
+  rest.needsUpdate = true
+  const maxSegments = 5
+  const profile = [], indices = []
+  for (let j=0; j<=maxSegments; j++) {
+    profile.push(j,-1,j,1)
+    const k = j*2
+    if (j) indices.push(k-2,k-1,k,k,k-1,k+1)
+  }
+  g.setAttribute('profile',new THREE.Float32BufferAttribute(profile,2))
+  g.setIndex(indices)
+  const segments = uniform(3)
+  const debug = uniform(0)
+  const lengthScale = uniform(.22)
+  const nodes = Array.from({length:maxSegments},()=>instancedArray(count,'vec4'))
   const physics = {
     stiffness: uniform(150), damping: uniform(12), gravity: uniform(9.8),
     inertia: uniform(.75), wind: uniform(3)
@@ -58,65 +73,78 @@ export function addFur(body: THREE.SkinnedMesh) {
   const matrices = body.skeleton.bones.map(()=>new THREE.Matrix4())
   const bones = uniformArray(matrices,'mat4' as const)
   const dt = uniform(0)
-  const simulate = Fn(()=>{
-    const root = rest.element(instanceIndex)
-    const prev = previousRoot.element(instanceIndex)
-    const offset = displacement.element(instanceIndex)
-    const speed = velocity.element(instanceIndex)
-    const i = uint(root.w.min(joints-1))
-    const point = vec4(root.xyz,1)
-    const target = mix(
-      bones.element(i).mul(point).xyz,
-      bones.element(i.add(1)).mul(point).xyz,
-      root.w.sub(float(i))
-    ).toVar()
-    // Spring displacement is relative to the moving root, in model units.
-    // Split the root's motion across four semi-implicit steps (<= 15 ms).
-    const reset = dt.equal(0)
-    const x = reset.select(vec3(0),offset.xyz).toVar()
-    const v = reset.select(vec3(0),speed.xyz).toVar()
-    const travel = reset.select(vec3(0),target.sub(prev.xyz)).mul(physics.inertia).mul(.25).toVar()
-    const gust = sin(clock.mul(2.4).add(root.w)).add(sin(clock.mul(4).add(root.y.mul(3))).mul(.35))
-    const force = vec3(physics.wind.mul(gust),physics.gravity.negate(),0).toVar()
-    const step = dt.mul(.25)
-    const decay = exp(physics.damping.mul(step).negate())
-    for (let j=0; j<4; j++) {
-      x.subAssign(travel)
-      v.addAssign(force.sub(x.mul(physics.stiffness)).mul(step))
-      v.mulAssign(decay)
-      x.addAssign(v.mul(step))
-    }
-    prev.assign(vec4(target,1))
-    offset.assign(vec4(x,0))
-    speed.assign(vec4(v,0))
-  })().compute(count)
+  // Run from root to tip. Each pass reads only its own strand and uses at
+  // most four transform feedback outputs, including the preceding node.
+  const passes = nodes.map((node,index)=>{
+    const velocities = instancedArray(count,'vec4')
+    const anchors = instancedArray(count,'vec4')
+    return Fn(()=>{
+      const coord = ivec2(int(instanceIndex.mod(256).mul(2)),int(instanceIndex.div(256)))
+      const root = textureLoad(rest,coord)
+      const guide = textureLoad(rest,coord.add(ivec2(1,0)))
+      const i = uint(root.w.min(joints-1))
+      const left = bones.element(i), right = bones.element(i.add(1))
+      const blend = root.w.sub(float(i))
+      const point = vec4(root.xyz,1)
+      const base = mix(left.mul(point).xyz,right.mul(point).xyz,blend)
+      const axis = mix(mat3(left).mul(guide.xyz),mat3(right).mul(guide.xyz),blend).normalize().toVar()
+      const parent = (index ? nodes[index-1].element(instanceIndex).xyz : base).toVar()
+      const state = node.element(instanceIndex)
+      const speed = velocities.element(instanceIndex)
+      const prev = anchors.element(instanceIndex)
+      const len = lengthScale.mul(guide.w).div(segments).toVar()
+      const reset = dt.equal(0)
+      const x = reset.select(axis.mul(len),state.xyz.sub(prev.xyz)).toVar()
+      const v = reset.select(vec3(0),speed.xyz).toVar()
+      const travel = reset.select(vec3(0),parent.sub(prev.xyz)).mul(physics.inertia).mul(.25).toVar()
+      const gust = sin(clock.mul(2.4).add(root.w)).add(sin(clock.mul(4).add(root.y.mul(3))).mul(.35))
+      const force = vec3(physics.wind.mul(gust),physics.gravity.negate(),0).mul(len).mul(5).toVar()
+      const step = dt.mul(.25)
+      const decay = exp(physics.damping.mul(step).negate())
+      const stiffness = physics.stiffness.mul(float(index+1).div(segments).oneMinus().mul(3).add(.8))
+      // Project each link back to its rest length and remove radial velocity.
+      for (let j=0; j<4; j++) {
+        x.subAssign(travel)
+        v.addAssign(force.add(axis.mul(len).sub(x).mul(stiffness)).mul(step))
+        v.mulAssign(decay)
+        x.addAssign(v.mul(step))
+        const direction = x.length().lessThan(1e-7).select(axis,x.normalize()).toVar()
+        x.assign(direction.mul(len))
+        v.subAssign(direction.mul(v.dot(direction)))
+      }
+      prev.assign(vec4(parent,1))
+      state.assign(vec4(parent.add(x),1))
+      speed.assign(vec4(v,0))
+    })().compute(count)
+  })
 
   const uniforms = {
-    lengthScale:uniform(0.22), clock,
+    lengthScale, clock,
     coat:uniform(new THREE.Color()), band:uniform(new THREE.Color()), tip:uniform(new THREE.Color())
   }
-  const {lengthScale,coat,band,tip} = uniforms
+  const {coat,band,tip} = uniforms
   function material(hair:boolean) {
     const m = new THREE.MeshBasicNodeMaterial({side:hair ? THREE.DoubleSide : THREE.FrontSide})
     const profile = attribute('profile','vec2')
     const strand = attribute('strand','vec2')
-    const h = hair ? profile.x : float(0)
+    const h = hair ? profile.x.div(segments) : float(0)
     const a = strand.y
     const p = positionGeometry
     const view = mat3(modelViewMatrix)
     const N = view.mul(normalLocal).normalize()
     if (hair) {
-      const jitter = vec3(cos(a),sin(a),sin(a.mul(3)))
-      const flow = vec3(sin(p.y.mul(8).add(p.x.mul(5))).mul(.26),-.18,cos(p.x.mul(9)).mul(.16))
-      const dir = N.add(view.mul(flow.add(jitter.mul(.31)))).normalize()
-      const len = lengthScale.mul(strand.x.mul(.55).add(.56))
-      // Limit the deflection so extreme settings cannot stretch the ribbons indefinitely.
-      const motion = displacement.toAttribute().xyz.mul(4)
-      const bend = view.mul(motion.div(motion.length().div(.85).max(1)))
-      const d = dir.add(bend.mul(h).mul(2)).xy
-      const width = vec2(d.y.negate(),d.x).div(d.length().max(.001)).mul(profile.y).mul(.007)
-      const offset = dir.add(bend.mul(h)).mul(len).mul(h).add(vec3(width,0))
-      m.positionNode = positionLocal.add(view.transpose().mul(offset))
+      const points = nodes.map(node=>node.toAttribute().xyz)
+      let center = positionLocal.xyz
+      let previous = positionLocal.xyz
+      for (let j=0; j<maxSegments; j++) {
+        previous = profile.x.greaterThan(j+1).select(points[j],previous)
+        center = profile.x.greaterThan(j).select(points[j],center)
+      }
+      const tangent = profile.x.equal(0).select(points[0].sub(positionLocal),center.sub(previous))
+      const d = view.mul(tangent).xy
+      const radius = mix(h.oneMinus().mul(.0068).add(.0002),float(.012),debug)
+      const width = vec2(d.y.negate(),d.x).div(d.length().max(.00001)).mul(profile.y).mul(radius)
+      m.positionNode = center.add(view.transpose().mul(vec3(width,0)))
     }
     const brightness = hair ? h.mul(1.05).add(.38).mul(fract(a.mul(15)).mul(.56).add(.67)) : float(.42)
     const t = uv().x.add(sin(p.y.mul(11).add(p.z.mul(8))).mul(.008)).add(hair ? cos(a).mul(.014) : 0)
@@ -126,6 +154,12 @@ export function addFur(body: THREE.SkinnedMesh) {
     const rim = N.z.abs().oneMinus().max(0).pow(3)
     m.colorNode = varying(color.mul(brightness).mul(diffuse.mul(1.14).add(.46).add(rim.mul(.46)))
       .add(vec3(1,.82,.63).mul(rim).mul(.14).mul(h)))
+    if (hair) {
+      const level = varying(profile.x)
+      const joint = fract(level.add(.5)).sub(.5).abs().lessThan(.095)
+      const line = mix(vec3(.01,.12,.15),vec3(.01,.8,.7),level.div(segments))
+      m.colorNode = mix(m.colorNode,joint.select(vec3(1,.8,.08),line),debug)
+    }
     return m
   }
   if (!Array.isArray(body.material)) body.material.dispose()
@@ -139,9 +173,22 @@ export function addFur(body: THREE.SkinnedMesh) {
     body.skeleton.update()
     matrices.forEach((m,i)=>m.fromArray(body.skeleton.boneMatrices!,i*16))
     dt.value = delta
-    renderer.compute(simulate)
+    renderer.compute(passes.slice(0,segments.value))
   }
-  return {fur, uniforms, physics, step, setDensity(percent:number){
-    g.instanceCount = Math.round(count*percent/100)
-  }}
+  let density = 85
+  function setDensity(percent:number){
+    density = percent
+    g.instanceCount = Math.round((debug.value ? 800 : count)*percent/100)
+  }
+  function configure(links:number, wire:boolean, inspect:boolean) {
+    segments.value = links
+    g.setDrawRange(0,links*6)
+    if (fur.material.wireframe !== wire) {
+      fur.material.wireframe = wire
+      fur.material.needsUpdate = true
+    }
+    debug.value = Number(inspect)
+    setDensity(density)
+  }
+  return {fur, uniforms, physics, step, setDensity, configure}
 }
