@@ -16,7 +16,7 @@ app.innerHTML = `
   <header><svg width="38" height="38" viewBox="0 0 38 38" fill="none" stroke="#ea682a" stroke-width="4" stroke-linecap="round">
   <path d="M3 25Q10 24 14 5 M8 31Q18 27 22 5 M16 33Q26 27 30 9 M26 33Q32 28 35 18"/></svg>
   <div><h1>Fur Study</h1><small>THREE.JS / SKINNED MESH</small></div></header>
-  <div id="stats" aria-label="描画統計" title="頂点数は本体と表示中の毛の合計。三角形数と描画回数には画面出力用の描画も含みます。ワイヤー表示は元の面数で集計します。">
+  <div id="stats" aria-label="描画統計" title="頂点数は本体と表示中の毛の合計。三角形数と描画回数には影と画面出力用の描画も含みます。ワイヤー表示は元の面数で集計します。">
     <span><b id="fps">–</b> FPS</span><span><b id="vertices"></b> 頂点</span>
     <span><b id="triangles"></b> 三角形</span><span><b id="calls"></b> Draw calls</span>
   </div>
@@ -26,6 +26,7 @@ app.innerHTML = `
       <button aria-controls="appearance" aria-pressed="true">見た目</button>
       <button aria-controls="grooming" aria-pressed="false">毛並み</button>
       <button aria-controls="motion" aria-pressed="false">動き</button>
+      <button aria-controls="light" aria-pressed="false">光</button>
       <button aria-controls="structure" aria-pressed="false">構造</button>
     </nav>
     <div id="appearance">
@@ -47,6 +48,12 @@ app.innerHTML = `
       <label>慣性 <output></output><input type="range" min="0" max="2" step="0.05" value="0.75" id="inertia"></label>
       <label>風 <output></output><input type="range" min="0" max="30" step="0.5" value="3" id="wind"></label>
       <label>動作速度 <output></output><input type="range" min="0" max="3" step="0.1" value="1" id="speed"></label>
+    </div>
+    <div id="light" hidden>
+      <label>異方性反射 <output></output><input type="range" min="0" max="100" value="52" id="sheen"></label>
+      <label>反射の広がり <output></output><input type="range" min="0" max="100" value="45" id="roughness"></label>
+      <label>セルフシャドウ <output></output><input type="range" min="0" max="100" value="65" id="shadow"></label>
+      <label>光の方位 <output></output><input type="range" min="-180" max="180" value="-52" id="azimuth"></label>
     </div>
     <div id="structure" hidden>
       <label class="row">セグメント数<select id="segments"><option>3</option><option>4</option><option>5</option></select></label>
@@ -77,7 +84,7 @@ orbit.maxDistance = 18
 orbit.enableDamping = true
 const {mesh,animate} = createTail()
 scene.add(mesh)
-const {fur, uniforms, physics, grooming, step, setDensity, configure} = addFur(mesh)
+const {fur, uniforms, physics, grooming, lighting, setAngle, drawShadows, step, setDensity, configure} = addFur(mesh)
 
 function resize(){
   const {clientWidth:w,clientHeight:h} = stage
@@ -111,7 +118,7 @@ function setVisible(value:boolean){
   if (value && !fur.visible) initialize = true
   fur.visible = value
   toggle.setAttribute('aria-checked',String(value))
-  sliders.forEach(el=>el.disabled = !value && el.id !== "speed")
+  sliders.forEach(el=>el.disabled = !value && !['speed','azimuth','shadow'].includes(el.id))
 }
 function selectColor(i:number){
   const [,base,band,tip] = palettes[i]
@@ -134,6 +141,12 @@ function update(el:HTMLInputElement){
     grooming[el.id as keyof typeof grooming].value = value/100
     text += '%'
     if (!playing || el.id === 'variation') initialize = true
+  } else if (el.id === 'azimuth') {
+    setAngle(value)
+    text += '°'
+  } else if (Object.hasOwn(lighting,el.id)) {
+    lighting[el.id as keyof typeof lighting].value = value/100
+    text += '%'
   } else if (el.id === 'speed') {
     motionSpeed = value
     text = value.toFixed(1)+'×'
@@ -194,7 +207,7 @@ function updateStats(now:number) {
   }
   const count = fur.visible ? fur.geometry.instanceCount : 0
   const total = mesh.geometry.getAttribute('position').count + count*(Number(segments.value)+1)*2
-  const key = wire.checked ? -total : total
+  const key = (wire.checked ? -total : total) * 2 + Number(lighting.shadow.value > 0)
   if (lastCount === key) return
   lastCount = key
   vertices.textContent = total.toLocaleString()
@@ -212,6 +225,7 @@ renderer.setAnimationLoop(now=>{
   if (fur.visible && (initialize || delta > 0)) step(renderer,initialize || !simulate.checked ? 0 : delta)
   initialize = false
   orbit.update()
+  drawShadows(renderer,scene)
   renderer.render(scene,camera)
   updateStats(now)
 })

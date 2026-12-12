@@ -1,9 +1,10 @@
+import { createLighting } from './lighting'
 import { createFlowMap, createClumpSampler } from './groom'
 import { createTailFrameSampler } from './tail'
 import * as THREE from 'three/webgpu'
 import {
   Fn, attribute, cos, exp, float, fract, instanceIndex, instancedArray, mat3,
-  mix, modelViewMatrix, normalLocal, positionGeometry, positionLocal, sin,
+  mix, modelViewMatrix, normalLocal, positionViewDirection, positionGeometry, positionLocal, sin,
   smoothstep, texture, textureLoad, int, ivec2, uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl'
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js'
@@ -147,6 +148,7 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
     coat:uniform(new THREE.Color()), band:uniform(new THREE.Color()), tip:uniform(new THREE.Color())
   }
   const {coat,band,tip} = uniforms
+  const {lighting, lightDirection, visibility, setAngle, renderShadow} = createLighting()
   function material(hair:boolean) {
     const m = new THREE.MeshBasicNodeMaterial({side:hair ? THREE.DoubleSide : THREE.FrontSide})
     const profile = attribute('profile','vec2')
@@ -156,6 +158,7 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
     const p = positionGeometry
     const view = mat3(modelViewMatrix)
     const N = view.mul(normalLocal).normalize()
+    let highlight: THREE.Node<'float'> = float(0)
     if (hair) {
       const points = nodes.map(node=>node.toAttribute().xyz)
       let center = positionLocal.xyz
@@ -165,6 +168,14 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
         center = profile.x.greaterThan(j).select(points[j],center)
       }
       const tangent = profile.x.equal(0).select(points[0].sub(positionLocal),center.sub(previous))
+      // A cylindrical fiber reflects most strongly when the half vector is
+      // perpendicular to its tangent. Use the deformed segment, not the skin normal.
+      const T = view.mul(tangent).normalize()
+      const H = lightDirection.add(positionViewDirection).normalize()
+      const cosine = T.dot(H)
+      const exponent = mix(float(96),float(5),lighting.roughness)
+      highlight = cosine.mul(cosine).oneMinus().max(0).pow(exponent)
+        .mul(lighting.sheen).mul(h.mul(.8).add(.2))
       const d = view.mul(tangent).xy
       const radius = mix(h.oneMinus().mul(.0068).add(.0002),float(.012),debug)
       const width = vec2(d.y.negate(),d.x).div(d.length().max(.00001)).mul(profile.y).mul(radius)
@@ -174,10 +185,14 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
     const t = uv().x.add(sin(p.y.mul(11).add(p.z.mul(8))).mul(.008)).add(hair ? cos(a).mul(.014) : 0)
     const stripe = smoothstep(.1,.48,cos(t.mul(31.4)))
     const color = mix(mix(coat,band,stripe),tip,smoothstep(.817,.846,t))
-    const diffuse = N.dot(vec3(-.55,.78,.42).normalize()).max(0)
+    const diffuse = N.dot(lightDirection).max(0)
     const rim = N.z.abs().oneMinus().max(0).pow(3)
-    m.colorNode = varying(color.mul(brightness).mul(diffuse.mul(1.14).add(.46).add(rim.mul(.46)))
+    const lit = visibility()
+    const ambient = varying(color.mul(brightness).mul(rim.mul(.46).add(.46))
       .add(vec3(1,.82,.63).mul(rim).mul(.14).mul(h)))
+    const direct = varying(color.mul(brightness).mul(diffuse).mul(1.14))
+    const shine = varying(mix(color,vec3(1,.9,.76),.58).mul(highlight).mul(diffuse).mul(.85))
+    m.colorNode = ambient.add(direct.add(shine).mul(lit))
     if (hair) {
       const level = varying(profile.x)
       const joint = fract(level.add(.5)).sub(.5).abs().lessThan(.095)
@@ -214,5 +229,8 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
     debug.value = Number(inspect)
     setDensity(density)
   }
-  return {fur, uniforms, physics, grooming, step, setDensity, configure}
+  function drawShadows(renderer:THREE.WebGPURenderer, scene:THREE.Scene) {
+    if (lighting.shadow.value > 0) renderShadow(renderer,scene,body,fur)
+  }
+  return {fur, uniforms, physics, grooming, lighting, setAngle, drawShadows, step, setDensity, configure}
 }
