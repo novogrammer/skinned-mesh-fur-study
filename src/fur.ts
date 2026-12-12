@@ -1,3 +1,4 @@
+import { guideBindings, guideCount, guideStride, strandCount as count } from './guides'
 import { createLighting } from './lighting'
 import { createFlowMap, createClumpSampler } from './groom'
 import { createTailFrameSampler } from './tail'
@@ -8,8 +9,6 @@ import {
   smoothstep, texture, textureLoad, int, ivec2, uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl'
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js'
-
-const count = 65000
 
 // Each instance draws the same tapered ribbon. Its position is the skinning root.
 export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createFlowMap()) {
@@ -83,37 +82,58 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   const matrices = body.skeleton.bones.map(()=>new THREE.Matrix4())
   const bones = uniformArray(matrices,'mat4' as const)
   const dt = uniform(0)
-  // Run from root to tip. Each pass reads only its own strand and uses at
-  // most four transform feedback outputs, including the preceding node.
-  const passes = nodes.map((node,index)=>{
-    const velocities = instancedArray(count,'vec4')
-    const anchors = instancedArray(count,'vec4')
+  const bindings = guideBindings(roots)
+  const guidePositions = nodes.map(()=>instancedArray(guideCount,'vec4').setPBO(true))
+  const deflections = nodes.map(()=>instancedArray(guideCount,'vec4').setPBO(true))
+  const shapes = nodes.map(()=>instancedArray(count,'vec4'))
+
+  function restShape(index:number, guideOnly = false) {
+    const id = guideOnly ? instanceIndex.mul(guideStride) : instanceIndex
+    const coord = ivec2(int(id.mod(256).mul(4)),int(id.div(256)))
+    const root = textureLoad(rest,coord)
+    const guide = textureLoad(rest,coord.add(ivec2(1,0)))
+    const along = textureLoad(rest,coord.add(ivec2(2,0)))
+    const bundle = textureLoad(rest,coord.add(ivec2(3,0)))
+    const flow = map.sample(vec2(root.w.div(joints),along.w)).level(float(0)).rg.mul(2).sub(1)
+    const across = guide.xyz.cross(along.xyz)
+    const h = float(index+.5).div(segments)
+    const hairLength = lengthScale.mul(guide.w.mul(2).sub(1).mul(grooming.variation.mul(.85)).add(1))
+    const sweep = along.xyz.mul(flow.x).add(across.mul(flow.y))
+      .mul(grooming.flow).mul(h.mul(.8).add(1.05))
+    const curlAngle = h.mul(6.283185).add(along.w.mul(12.56637)).add(root.w)
+    const curl = along.xyz.mul(cos(curlAngle)).add(across.mul(sin(curlAngle))).mul(grooming.curl)
+    const phase = bundle.w.add(h.mul(guide.w.mul(14).add(4)))
+    const fuzz = along.xyz.mul(sin(phase)).add(across.mul(cos(phase.mul(1.7)))).mul(grooming.frizz)
+    const pull = bundle.xyz.div(hairLength.max(.1)).mul(h.add(.5)).mul(grooming.clumping).mul(1.7)
+    // Segment rest directions drive both the static pose and the spring targets.
+    const groom = guide.xyz.add(sweep).add(curl).add(fuzz).add(pull).toVar()
+    return {root,groom,hairLength}
+  }
+  function skinRoot(root:THREE.Node<'vec4'>,groom:THREE.Node<'vec3'>) {
+    const i = uint(root.w.min(joints-1))
+    const left = bones.element(i), right = bones.element(i.add(1))
+    const blend = root.w.sub(float(i))
+    const point = vec4(root.xyz,1)
+    const base = mix(left.mul(point).xyz,right.mul(point).xyz,blend)
+    const axis = mix(mat3(left).mul(groom),mat3(right).mul(groom),blend).normalize().toVar()
+    return {base,axis}
+  }
+
+  // Cache each strand's own curl, flow, clumping and length until edited.
+  const bake = shapes.map((shape,index)=>Fn(()=>{
+    const {groom,hairLength} = restShape(index)
+    shape.element(instanceIndex).assign(vec4(groom,hairLength.div(segments)))
+  })().compute(count))
+
+  // WebGL 2 reads the preceding guide through a PBO texture, leaving four
+  // transform feedback streams for the position, anchor, velocity and bend.
+  const passes = guidePositions.map((node,index)=>{
+    const velocities = instancedArray(guideCount,'vec4')
+    const anchors = instancedArray(guideCount,'vec4')
     return Fn(()=>{
-      const coord = ivec2(int(instanceIndex.mod(256).mul(4)),int(instanceIndex.div(256)))
-      const root = textureLoad(rest,coord)
-      const guide = textureLoad(rest,coord.add(ivec2(1,0)))
-      const along = textureLoad(rest,coord.add(ivec2(2,0)))
-      const bundle = textureLoad(rest,coord.add(ivec2(3,0)))
-      const flow = map.sample(vec2(root.w.div(joints),along.w)).level(float(0)).rg.mul(2).sub(1)
-      const across = guide.xyz.cross(along.xyz)
-      const h = float(index+.5).div(segments)
-      const hairLength = lengthScale.mul(guide.w.mul(2).sub(1).mul(grooming.variation.mul(.85)).add(1))
-      const sweep = along.xyz.mul(flow.x).add(across.mul(flow.y))
-        .mul(grooming.flow).mul(h.mul(.8).add(1.05))
-      const curlAngle = h.mul(6.283185).add(along.w.mul(12.56637)).add(root.w)
-      const curl = along.xyz.mul(cos(curlAngle)).add(across.mul(sin(curlAngle))).mul(grooming.curl)
-      const phase = bundle.w.add(h.mul(guide.w.mul(14).add(4)))
-      const fuzz = along.xyz.mul(sin(phase)).add(across.mul(cos(phase.mul(1.7)))).mul(grooming.frizz)
-      const pull = bundle.xyz.div(hairLength.max(.1)).mul(h.add(.5)).mul(grooming.clumping).mul(1.7)
-      // Segment rest directions drive both the static pose and the spring targets.
-      const groom = guide.xyz.add(sweep).add(curl).add(fuzz).add(pull).toVar()
-      const i = uint(root.w.min(joints-1))
-      const left = bones.element(i), right = bones.element(i.add(1))
-      const blend = root.w.sub(float(i))
-      const point = vec4(root.xyz,1)
-      const base = mix(left.mul(point).xyz,right.mul(point).xyz,blend)
-      const axis = mix(mat3(left).mul(groom),mat3(right).mul(groom),blend).normalize().toVar()
-      const parent = (index ? nodes[index-1].element(instanceIndex).xyz : base).toVar()
+      const {root,groom,hairLength} = restShape(index,true)
+      const {base,axis} = skinRoot(root,groom)
+      const parent = (index ? guidePositions[index-1].element(instanceIndex).xyz : base).toVar()
       const state = node.element(instanceIndex)
       const speed = velocities.element(instanceIndex)
       const prev = anchors.element(instanceIndex)
@@ -140,8 +160,28 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
       prev.assign(vec4(parent,1))
       state.assign(vec4(parent.add(x),1))
       speed.assign(vec4(v,0))
-    })().compute(count)
+      deflections[index].element(instanceIndex).assign(vec4(x.div(len).sub(axis),0))
+    })().compute(guideCount)
   })
+
+  // Interpolate only the change in direction. Reconstruct each visible hair
+  // from its own skinned root with the original segment length.
+  const follow = nodes.map((node,index)=>Fn(()=>{
+    const coord = ivec2(int(instanceIndex.mod(256).mul(2)),int(instanceIndex.div(256)))
+    const ids = textureLoad(bindings,coord)
+    const weights = textureLoad(bindings,coord.add(ivec2(1,0)))
+    const bends = deflections[index]
+    const motion = bends.element(uint(ids.x)).xyz.mul(weights.x)
+      .add(bends.element(uint(ids.y)).xyz.mul(weights.y))
+      .add(bends.element(uint(ids.z)).xyz.mul(weights.z))
+    const root = textureLoad(rest,coord.mul(ivec2(2,1)))
+    const shape = shapes[index].element(instanceIndex)
+    const {base,axis} = skinRoot(root,shape.xyz)
+    const parent = index ? nodes[index-1].element(instanceIndex).xyz : base
+    const direction = axis.add(motion).toVar()
+    const unit = direction.length().lessThan(1e-6).select(axis,direction.normalize())
+    node.element(instanceIndex).assign(vec4(parent.add(unit.mul(shape.w)),1))
+  })().compute(count))
 
   const uniforms = {
     lengthScale, clock,
@@ -207,12 +247,19 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   body.add(fur)
   fur.bind(body.skeleton,body.bindMatrix)
   fur.frustumCulled = false
+  let lastShape = ''
   function step(renderer:THREE.WebGPURenderer, delta:number) {
     body.updateMatrixWorld(true)
     body.skeleton.update()
     matrices.forEach((m,i)=>m.fromArray(body.skeleton.boneMatrices!,i*16))
     dt.value = delta
+    const key = [segments.value,lengthScale.value,flowMap.version,...Object.values(grooming).map(u=>u.value)].join(',')
+    if (key !== lastShape) {
+      renderer.compute(bake.slice(0,segments.value))
+      lastShape = key
+    }
     renderer.compute(passes.slice(0,segments.value))
+    renderer.compute(follow.slice(0,segments.value))
   }
   let density = 85
   function setDensity(percent:number){

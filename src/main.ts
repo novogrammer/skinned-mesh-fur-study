@@ -2,6 +2,7 @@ import './style.css'
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createTail } from './tail'
+import { guideCount } from './guides'
 import { addFur } from './fur'
 
 const palettes = [
@@ -60,7 +61,7 @@ app.innerHTML = `
       <label class="row">物理演算<input type="checkbox" id="simulate" checked></label>
       <label class="row">ワイヤーフレーム<input type="checkbox" id="wire"></label>
       <label class="row">節点を表示<input type="checkbox" id="inspect"></label>
-      <p>節点表示では毛を最大800本に絞り、黄色で節の境目を示します。</p>
+      <p>ガイド毛 ${guideCount.toLocaleString('ja-JP')} 本の動きを周囲の毛に反映します。節点表示では最大800本に絞り、節の境目を黄色で示します。</p>
     </div>
     <div class="row footer"><button id="play"></button>
     <button id="reset"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>リセット</button></div>
