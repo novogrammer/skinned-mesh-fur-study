@@ -1,60 +1,107 @@
 import './style.css'
-import heroImg from './assets/hero.png'
-import typescriptLogo from './assets/typescript.svg'
-import viteLogo from './assets/vite.svg'
-import { setupCounter } from './counter.ts'
+import * as THREE from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { createTail } from './tail'
+import { addFur } from './fur'
 
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-<section id="center">
-  <div class="hero">
-    <img src="${heroImg}" class="base" width="170" height="179">
-    <img src="${typescriptLogo}" class="framework" alt="TypeScript logo"/>
-    <img src="${viteLogo}" class="vite" alt="Vite logo" />
-  </div>
-  <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/main.ts</code> and save to test <code>HMR</code></p>
-  </div>
-  <button id="counter" type="button" class="counter"></button>
-</section>
+const palettes = [
+  ['レッサーパンダ','#ef792e','#572419','#fff1cf'],
+  ['シルバー','#939ca8','#343743','#ffffff'],
+  ['抹茶','#9ba858','#354933','#fffac9'],
+  ['ベリー','#db7595','#733457','#ffede7'],
+]
+const app = document.querySelector<HTMLDivElement>('#app')!
+app.innerHTML = `
+  <div id="stage"></div>
+  <header><svg width="38" height="38" viewBox="0 0 38 38" fill="none" stroke="#ea682a" stroke-width="4" stroke-linecap="round">
+  <path d="M3 25Q10 24 14 5 M8 31Q18 27 22 5 M16 33Q26 27 30 9 M26 33Q32 28 35 18"/></svg>
+  <div><h1>Fur Study</h1><small>THREE.JS / SKINNED MESH</small></div></header>
+  <section>
+    <div class="row"><strong>ファー</strong><button id="toggle" role="switch" aria-label="ファー" aria-checked="true"></button></div>
+    <label>毛の長さ <output></output><input type="range" min="1" max="40" value="22" id="length"></label>
+    <label>密度 <output></output><input type="range" min="1" max="100" value="85" id="density"></label>
+    <div class="row">カラー<div id="colors">${palettes.map(([name,c,b])=>`<button aria-label="${name}" title="${name}" style="background:linear-gradient(135deg,${c} 55%,${b} 55%)"></button>`).join('')}</div></div>
+    <div class="row footer"><button id="play"></button>
+    <button id="reset"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>リセット</button></div>
+  </section>
+  <aside>ドラッグで回転　/　スクロールでズーム</aside>`
 
-<div class="ticks"></div>
+const stage = document.querySelector<HTMLElement>('#stage')!
+const renderer = new THREE.WebGLRenderer({antialias:true,alpha:true})
+stage.append(renderer.domElement)
+const scene = new THREE.Scene()
+const camera = new THREE.PerspectiveCamera(32,1,0.1,60)
+camera.position.set(0,0,10)
+const orbit = new OrbitControls(camera,renderer.domElement)
+orbit.enablePan = false
+orbit.minDistance = 4
+orbit.maxDistance = 18
+orbit.enableDamping = true
+const {mesh,animate} = createTail()
+scene.add(mesh)
+const {fur, uniforms, setDensity} = addFur(mesh)
 
-<section id="next-steps">
-  <div id="docs">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#documentation-icon"></use></svg>
-    <h2>Documentation</h2>
-    <p>Your questions, answered</p>
-    <ul>
-      <li>
-        <a href="https://vite.dev/" target="_blank">
-          <img class="logo" src="${viteLogo}" alt="" />
-          Explore Vite
-        </a>
-      </li>
-      <li>
-        <a href="https://www.typescriptlang.org" target="_blank">
-          <img class="button-icon" src="${typescriptLogo}" alt="">
-          Learn more
-        </a>
-      </li>
-    </ul>
-  </div>
-  <div id="social">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#social-icon"></use></svg>
-    <h2>Connect with us</h2>
-    <p>Join the Vite community</p>
-    <ul>
-      <li><a href="https://github.com/vitejs/vite" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#github-icon"></use></svg>GitHub</a></li>
-      <li><a href="https://chat.vite.dev/" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#discord-icon"></use></svg>Discord</a></li>
-      <li><a href="https://x.com/vite_js" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#x-icon"></use></svg>X.com</a></li>
-      <li><a href="https://bsky.app/profile/vite.dev" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#bluesky-icon"></use></svg>Bluesky</a></li>
-    </ul>
-  </div>
-</section>
+function resize(){
+  const {clientWidth:w,clientHeight:h} = stage
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2))
+  renderer.setSize(w,h)
+  camera.aspect = w/h
+  camera.zoom = Math.min(1.04,camera.aspect*1.42)
+  camera.updateProjectionMatrix()
+}
+new ResizeObserver(resize).observe(stage)
+resize()
 
-<div class="ticks"></div>
-<section id="spacer"></section>
-`
-
-setupCounter(document.querySelector<HTMLButtonElement>('#counter')!)
+const toggle = document.querySelector<HTMLButtonElement>('#toggle')!
+const play = document.querySelector<HTMLButtonElement>('#play')!
+const colors = document.querySelectorAll<HTMLButtonElement>('#colors button')
+const sliders = document.querySelectorAll<HTMLInputElement>('input')
+let playing = true, time = 0
+function setPlaying(value:boolean){
+  playing = value
+  play.innerHTML = playing ? '<i></i>一時停止' : '<i class="paused"></i>再生'
+}
+function setVisible(value:boolean){
+  fur.visible = value
+  toggle.setAttribute('aria-checked',String(value))
+  sliders.forEach(el=>el.disabled = !value)
+}
+function selectColor(i:number){
+  const [,base,band,tip] = palettes[i]
+  uniforms.coat.value.set(base)
+  uniforms.band.value.set(band)
+  uniforms.tip.value.set(tip)
+  colors.forEach((el,j)=>el.setAttribute('aria-pressed',String(i===j)))
+}
+function update(el:HTMLInputElement){
+  const value = el.valueAsNumber
+  const length = el.id==='length'
+  if(length) uniforms.lengthScale.value = value/100
+  else setDensity(value)
+  el.parentElement!.querySelector('output')!.value = length ? (value/100).toFixed(2) : value+'%'
+  el.style.setProperty('--fill',100*(value-1)/(Number(el.max)-1)+'%')
+}
+function reset(){
+  orbit.reset()
+  resize()
+  time = 0
+  setPlaying(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+  setVisible(true)
+  selectColor(0)
+  sliders.forEach(el=>{el.value = el.defaultValue; update(el)})
+}
+sliders.forEach(el=>el.oninput = ()=>update(el))
+colors.forEach((el,i)=>el.onclick = ()=>selectColor(i))
+toggle.onclick = ()=>setVisible(!fur.visible)
+play.onclick = ()=>setPlaying(!playing)
+document.querySelector<HTMLButtonElement>('#reset')!.onclick = reset
+reset()
+let last = performance.now()
+renderer.setAnimationLoop(now=>{
+  if(playing) time += Math.min((now-last)/1000,0.06)
+  last = now
+  uniforms.clock.value = time
+  animate(time)
+  orbit.update()
+  renderer.render(scene,camera)
+})
