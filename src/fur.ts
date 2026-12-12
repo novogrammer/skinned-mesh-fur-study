@@ -1,3 +1,4 @@
+import { createGuideView } from './guideView'
 import { guideBindings, guideCount, guideStride, strandCount as count } from './guides'
 import { createLighting } from './lighting'
 import { createFlowMap, createClumpSampler } from './groom'
@@ -17,12 +18,13 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   const g = new THREE.InstancedBufferGeometry()
   // Keep the five joint streams plus the root, skin indices and profile
   // within WebGPU's baseline limit of eight vertex buffers.
-  const data = new THREE.InstancedInterleavedBuffer(new Float32Array(count*14),14)
+  const data = new THREE.InstancedInterleavedBuffer(new Float32Array(count*18),18)
   function perHair(name:string, size:number, offset:number) {
     const attr = new THREE.InterleavedBufferAttribute(data,size,offset)
     g.setAttribute(name,attr)
     return attr
   }
+  perHair('guideStyle',4,14)
   const position = perHair('position',3,0), normal = perHair('normal',3,3)
   const skin = new THREE.InstancedBufferAttribute(new Uint16Array(count*4),4)
   g.setAttribute('skinIndex',skin)
@@ -67,6 +69,7 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   g.setIndex(indices)
   const segments = uniform(3)
   const debug = uniform(0)
+  const visualization = uniform(0)
   const lengthScale = uniform(.22)
   const nodes = Array.from({length:maxSegments},()=>instancedArray(count,'vec4'))
   const physics = {
@@ -191,6 +194,7 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   const {lighting, lightDirection, visibility, setAngle, renderShadow} = createLighting()
   function material(hair:boolean) {
     const m = new THREE.MeshBasicNodeMaterial({side:hair ? THREE.DoubleSide : THREE.FrontSide})
+    const style = attribute('guideStyle','vec4')
     const profile = attribute('profile','vec2')
     const strand = attribute('strand','vec2')
     const h = hair ? profile.x.div(segments) : float(0)
@@ -217,9 +221,11 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
       highlight = cosine.mul(cosine).oneMinus().max(0).pow(exponent)
         .mul(lighting.sheen).mul(h.mul(.8).add(.2))
       const d = view.mul(tangent).xy
-      const radius = mix(h.oneMinus().mul(.0068).add(.0002),float(.012),debug)
+      const normalRadius = mix(h.oneMinus().mul(.0068).add(.0002),float(.012),debug)
+      const radius = mix(normalRadius,style.w,visualization)
       const width = vec2(d.y.negate(),d.x).div(d.length().max(.00001)).mul(profile.y).mul(radius)
-      m.positionNode = center.add(view.transpose().mul(vec3(width,0)))
+      const ribbon = center.add(view.transpose().mul(vec3(width,0)))
+      m.positionNode = visualization.equal(1).and(style.w.equal(0)).select(vec3(0),ribbon)
     }
     const brightness = hair ? h.mul(1.05).add(.38).mul(fract(a.mul(15)).mul(.56).add(.67)) : float(.42)
     const t = uv().x.add(sin(p.y.mul(11).add(p.z.mul(8))).mul(.008)).add(hair ? cos(a).mul(.014) : 0)
@@ -237,7 +243,12 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
       const level = varying(profile.x)
       const joint = fract(level.add(.5)).sub(.5).abs().lessThan(.095)
       const line = mix(vec3(.01,.12,.15),vec3(.01,.8,.7),level.div(segments))
-      m.colorNode = mix(m.colorNode,joint.select(vec3(1,.8,.08),line),debug)
+      const diagnostic = varying(style.xyz.mul(h.mul(.42).add(.58)))
+      const overlay = mix(line,diagnostic,visualization)
+      const marked = debug.equal(1).and(joint).select(vec3(1,.8,.08),overlay)
+      m.colorNode = mix(m.colorNode,marked,debug.max(visualization))
+    } else {
+      m.colorNode = mix(m.colorNode,vec3(.04,.05,.065).mul(diffuse.add(.55)),visualization)
     }
     return m
   }
@@ -247,6 +258,8 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   body.add(fur)
   fur.bind(body.skeleton,body.bindMatrix)
   fur.frustumCulled = false
+  const guideView = createGuideView(fur,bindings)
+  let mode = 'normal'
   let lastShape = ''
   function step(renderer:THREE.WebGPURenderer, delta:number) {
     body.updateMatrixWorld(true)
@@ -264,9 +277,15 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   let density = 85
   function setDensity(percent:number){
     density = percent
-    g.instanceCount = Math.round((debug.value ? 800 : count)*percent/100)
+    g.instanceCount = mode==='guides' || mode==='links' ? count :
+      Math.round((debug.value && mode==='normal' ? 800 : count)*percent/100)
   }
-  function configure(links:number, wire:boolean, inspect:boolean) {
+  function configure(links:number, wire:boolean, inspect:boolean, display:string) {
+    if (mode!==display) {
+      mode = display
+      guideView.paint(mode)
+      visualization.value = Number(mode!=='normal')
+    }
     segments.value = links
     g.setDrawRange(0,links*6)
     if (fur.material.wireframe !== wire) {
@@ -279,5 +298,5 @@ export function addFur(body: THREE.SkinnedMesh, flowMap: THREE.Texture = createF
   function drawShadows(renderer:THREE.WebGPURenderer, scene:THREE.Scene) {
     if (lighting.shadow.value > 0) renderShadow(renderer,scene,body,fur)
   }
-  return {fur, uniforms, physics, grooming, lighting, setAngle, drawShadows, step, setDensity, configure}
+  return {fur, guideView, uniforms, physics, grooming, lighting, setAngle, drawShadows, step, setDensity, configure}
 }

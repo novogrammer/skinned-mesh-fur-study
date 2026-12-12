@@ -2,6 +2,7 @@ import './style.css'
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createTail } from './tail'
+import { setupGuideInspector } from './guideView'
 import { guideCount } from './guides'
 import { addFur } from './fur'
 
@@ -13,11 +14,11 @@ const palettes = [
 ]
 const app = document.querySelector<HTMLDivElement>('#app')!
 app.innerHTML = `
-  <div id="stage"></div>
+  <div id="stage"><svg id="links" aria-hidden="true"></svg></div>
   <header><svg width="38" height="38" viewBox="0 0 38 38" fill="none" stroke="#ea682a" stroke-width="4" stroke-linecap="round">
   <path d="M3 25Q10 24 14 5 M8 31Q18 27 22 5 M16 33Q26 27 30 9 M26 33Q32 28 35 18"/></svg>
   <div><h1>Fur Study</h1><small>THREE.JS / SKINNED MESH</small></div></header>
-  <div id="stats" aria-label="描画統計" title="頂点数は本体と表示中の毛の合計。三角形数と描画回数には影と画面出力用の描画も含みます。ワイヤー表示は元の面数で集計します。">
+  <div id="stats" aria-label="描画統計" title="頂点数には表示モードで隠した毛の処理も含みます。三角形数と描画回数には影と画面出力用の描画も含みます。ワイヤー表示は元の面数で集計します。">
     <span><b id="fps">–</b> FPS</span><span><b id="vertices"></b> 頂点</span>
     <span><b id="triangles"></b> 三角形</span><span><b id="calls"></b> Draw calls</span>
   </div>
@@ -57,11 +58,20 @@ app.innerHTML = `
       <label>光の方位 <output></output><input type="range" min="-180" max="180" value="-52" id="azimuth"></label>
     </div>
     <div id="structure" hidden>
+      <label class="row">表示<select id="display">
+        <option value="normal">通常表示</option>
+        <option value="guides">ガイドのみ</option>
+        <option value="highlight">ガイド強調</option>
+        <option value="links">補間関係</option>
+        <option value="groups">ガイド別色分け</option>
+      </select></label>
+      <div id="legend" hidden></div>
+      <p id="description"></p>
       <label class="row">セグメント数<select id="segments"><option>3</option><option>4</option><option>5</option></select></label>
       <label class="row">物理演算<input type="checkbox" id="simulate" checked></label>
       <label class="row">ワイヤーフレーム<input type="checkbox" id="wire"></label>
       <label class="row">節点を表示<input type="checkbox" id="inspect"></label>
-      <p>ガイド毛 ${guideCount.toLocaleString('ja-JP')} 本の動きを周囲の毛に反映します。節点表示では最大800本に絞り、節の境目を黄色で示します。</p>
+      <p>節点表示では節の境目を黄色で示します。</p>
     </div>
     <div class="row footer"><button id="play"></button>
     <button id="reset"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>リセット</button></div>
@@ -85,8 +95,9 @@ orbit.maxDistance = 18
 orbit.enableDamping = true
 const {mesh,animate} = createTail()
 scene.add(mesh)
-const {fur, uniforms, physics, grooming, lighting, setAngle, drawShadows, step, setDensity, configure} = addFur(mesh)
+const {fur, guideView, uniforms, physics, grooming, lighting, setAngle, drawShadows, step, setDensity, configure} = addFur(mesh)
 
+const inspector = setupGuideInspector(guideView,mesh,camera,orbit,renderer.domElement)
 function resize(){
   const {clientWidth:w,clientHeight:h} = stage
   renderer.setPixelRatio(Math.min(devicePixelRatio,2))
@@ -118,6 +129,11 @@ function setPlaying(value:boolean){
 function setVisible(value:boolean){
   if (value && !fur.visible) initialize = true
   fur.visible = value
+  if (!value) {
+    display.value = 'normal'
+    structure()
+  }
+  display.disabled = !value
   toggle.setAttribute('aria-checked',String(value))
   sliders.forEach(el=>el.disabled = !value && !['speed','azimuth','shadow'].includes(el.id))
 }
@@ -163,12 +179,23 @@ const segments = document.querySelector<HTMLSelectElement>('#segments')!
 const simulate = document.querySelector<HTMLInputElement>('#simulate')!
 const wire = document.querySelector<HTMLInputElement>('#wire')!
 const inspect = document.querySelector<HTMLInputElement>('#inspect')!
+const display = document.querySelector<HTMLSelectElement>('#display')!
+const descriptions:Record<string,string> = {
+  normal:'節点表示では最大800本に絞ります。',
+  guides:`物理演算するガイド毛 ${guideCount.toLocaleString('ja-JP')} 本を赤で表示します。`,
+  highlight:'赤がガイド毛、水色が動きを補間した毛です。',
+  links:'しっぽの表面をクリックして補間毛を選択できます。点線は毛根同士を結びます。',
+  groups:'最も影響の強いガイドが同じ毛を、同じ色で表示します。'
+}
 function structure(event?:Event){
-  configure(Number(segments.value),wire.checked,inspect.checked)
+  configure(Number(segments.value),wire.checked,inspect.checked,display.value)
+  inspector.setMode(display.value)
+  document.getElementById('description')!.textContent = descriptions[display.value]
   if (event?.target === segments || event?.target === simulate) initialize = true
 }
-for (const el of [segments,simulate,wire,inspect]) el.onchange = structure
+for (const el of [segments,simulate,wire,inspect,display]) el.onchange = structure
 function reset(){
+  display.value = 'normal'
   segments.value = '3'
   simulate.checked = true
   wire.checked = inspect.checked = false
@@ -226,6 +253,7 @@ renderer.setAnimationLoop(now=>{
   if (fur.visible && (initialize || delta > 0)) step(renderer,initialize || !simulate.checked ? 0 : delta)
   initialize = false
   orbit.update()
+  inspector.update()
   drawShadows(renderer,scene)
   renderer.render(scene,camera)
   updateStats(now)

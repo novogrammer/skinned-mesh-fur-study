@@ -72,3 +72,18 @@ section{max-height:96dvh;overflow:auto}
 @media(max-width:720px) and (orientation:portrait){
  #structure label{margin:10px 0}
 }
+#links{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none;filter:drop-shadow(0 1px 2px #0009)}
+#links circle{stroke:#222;stroke-width:1}
+#legend{margin:12px 0;padding:10px 12px;background:#f1efe9;border-radius:10px;font-size:12px;font-variant-numeric:tabular-nums}
+#legend .row+.row{margin-top:6px}
+#legend em{display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:50%}
+#overview{color:#a13e10;text-decoration:underline;font-size:11px}
+@media(max-width:720px) and (orientation:portrait){
+ #structure:not([hidden]){display:flex;flex-direction:column}
+ #structure label:first-child{position:sticky;top:-15px;background:white;padding:8px 0;z-index:1}
+}
+.inspecting :is(header,#stats,aside){background:#fffdf6e8;box-shadow:0 0 0 8px #fffdf6e8;border-radius:6px}
+.inspecting section{background:#fff}
+@media(max-width:720px) and (orientation:portrait){
+ .inspecting :is(header,#stats){background:none;box-shadow:none}
+}

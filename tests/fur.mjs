@@ -69,6 +69,20 @@ try {
     await page.getByText('見た目',{exact:true}).click()
     await page.locator('#length').press('End')
     await page.getByText('構造',{exact:true}).click()
+    const display = page.locator('#display')
+    for (const modeName of ['guides','highlight','groups','links']) {
+      await display.selectOption(modeName)
+      await page.waitForTimeout(180)
+      await page.screenshot({path:'/tmp/'+mode+'-'+modeName+'.png'})
+    }
+    const weights = await page.locator('#legend b').allTextContents()
+    assert.equal(weights.length,3)
+    assert.ok(Math.abs(weights.reduce((sum,w)=>sum+parseFloat(w),0)-100)<.2)
+    const old = await page.locator('#legend').innerText()
+    await canvas.click({position:{x:455,y:350}})
+    assert.notEqual(await page.locator('#legend').innerText(),old)
+    await page.locator('#overview').click()
+    await display.selectOption('normal')
     await page.locator('#inspect').check()
     const segments = page.locator('#segments')
     for (const links of [4,5,3,5]) {
