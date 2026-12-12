@@ -1,24 +1,28 @@
-import * as THREE from 'three'
+import * as THREE from 'three/webgpu'
+import {
+  Fn, attribute, cos, exp, float, fract, instanceIndex, instancedArray, mat3,
+  mix, modelViewMatrix, normalLocal, positionGeometry, positionLocal, sin,
+  smoothstep, uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
+} from 'three/tsl'
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js'
 
 const count = 65000
 
-// The tail's U coordinate is also its normalized distance along the bone chain.
+// Each instance draws the same tapered ribbon. Its position is the skinning root.
 export function addFur(body: THREE.SkinnedMesh) {
   const sampler = new MeshSurfaceSampler(body).build()
-  const p = new THREE.Vector3(), n = new THREE.Vector3(), uv = new THREE.Vector2()
-  const g = new THREE.BufferGeometry()
-  function attribute(name:string, size:number) {
-    const attr = new THREE.BufferAttribute(new Float32Array(count*5*size),size)
+  const p = new THREE.Vector3(), n = new THREE.Vector3(), tex = new THREE.Vector2()
+  const g = new THREE.InstancedBufferGeometry()
+  function perHair(name:string, size:number, array: Float32Array | Uint16Array = new Float32Array(count*size)) {
+    const attr = new THREE.InstancedBufferAttribute(array,size)
     g.setAttribute(name,attr)
     return attr
   }
-  const position = attribute('position',3), normal = attribute('normal',3)
-  const skin = attribute('skinIndex',4), weight = attribute('skinWeight',4)
-  const coords = attribute('uv',2), strand = attribute('strand',4)
-  const index = new Uint32Array(count*9)
+  const position = perHair('position',3), normal = perHair('normal',3)
+  const skin = perHair('skinIndex',4,new Uint16Array(count*4)), weight = perHair('skinWeight',4)
+  const coords = perHair('uv',2), strand = perHair('strand',2)
+  const roots = new Float32Array(count*4)
   const joints = body.skeleton.bones.length-1
-  const profile = [[0,-1],[0,1],[0.55,-0.65],[0.55,0.65],[1,0]]
   let seed = 123
   function random() {
     seed = (Math.imul(seed,1664525)+1013904223) >>> 0
@@ -26,81 +30,78 @@ export function addFur(body: THREE.SkinnedMesh) {
   }
   Object.assign(sampler, {randomFunction: random})
   for (let i=0;i<count;i++) {
-    sampler.sample(p,n,undefined,uv)
-    const u = uv.x*joints, bone = Math.min(joints-1,Math.floor(u))
-    const variation = random(), angle = random()*6.2832
-    const k = i*5
-    profile.forEach(([height,width],j) => {
-      position.setXYZ(k+j,p.x,p.y,p.z)
-      normal.setXYZ(k+j,n.x,n.y,n.z)
-      skin.setXYZW(k+j,bone,bone+1,0,0)
-      weight.setXYZW(k+j,1-(u-bone),u-bone,0,0)
-      coords.setXY(k+j,uv.x,uv.y)
-      strand.setXYZW(k+j,height,width,variation,angle)
-    })
-    index.set([k,k+1,k+2,k+2,k+1,k+3,k+2,k+3,k+4],i*9)
+    sampler.sample(p,n,undefined,tex)
+    const u = tex.x*joints, bone = Math.min(joints-1,Math.floor(u))
+    position.setXYZ(i,p.x,p.y,p.z)
+    normal.setXYZ(i,n.x,n.y,n.z)
+    skin.setXYZW(i,bone,bone+1,0,0)
+    weight.setXYZW(i,1-(u-bone),u-bone,0,0)
+    coords.setXY(i,tex.x,tex.y)
+    strand.setXY(i,random(),random()*6.2832)
+    p.toArray(roots,i*4)
+    roots[i*4+3] = u
   }
-  g.setIndex(new THREE.BufferAttribute(index,1))
+  g.setAttribute('profile',new THREE.Float32BufferAttribute([0,-1,0,1,.55,-.65,.55,.65,1,0],2))
+  g.setIndex([0,1,2,2,1,3,2,3,4])
+
+  // Transform feedback can only update the current instance. Keep the input
+  // and its lagged position in independent vec4 streams, with no scatter writes.
+  const rest = instancedArray(roots,'vec4')
+  const history = instancedArray(count,'vec4')
+  const matrices = body.skeleton.bones.map(()=>new THREE.Matrix4())
+  const bones = uniformArray(matrices,'mat4' as const)
+  const dt = uniform(0)
+  const simulate = Fn(()=>{
+    const root = rest.element(instanceIndex)
+    const state = history.element(instanceIndex)
+    const i = uint(root.w.min(joints-1))
+    const point = vec4(root.xyz,1)
+    const target = mix(
+      bones.element(i).mul(point).xyz,
+      bones.element(i.add(1)).mul(point).xyz,
+      root.w.sub(float(i))
+    ).toVar()
+    // Exponential follow. A zero time step initializes both backends at rest.
+    const retention = dt.equal(0).select(0,exp(dt.mul(-10)))
+    state.assign(vec4(mix(target,state.xyz,retention),1))
+  })().compute(count)
+
   const uniforms = {
-    lengthScale:{value:0.22}, clock:{value:0},
-    coat:{value:new THREE.Color()}, band:{value:new THREE.Color()}, tip:{value:new THREE.Color()}
+    lengthScale:uniform(0.22), clock:uniform(0),
+    coat:uniform(new THREE.Color()), band:uniform(new THREE.Color()), tip:uniform(new THREE.Color())
   }
+  const {lengthScale,clock,coat,band,tip} = uniforms
   function material(hair:boolean) {
-    return new THREE.ShaderMaterial({
-      uniforms, defines: hair ? {HAIR:1} : {},
-      side:hair ? THREE.DoubleSide : THREE.FrontSide,
-      vertexShader: `
-        #include <skinning_pars_vertex>
-        #ifdef HAIR
-          attribute vec4 strand;
-        #endif
-        uniform float lengthScale, clock;
-        uniform vec3 coat, band, tip;
-        varying vec3 shade;
-        void main(){
-          vec3 transformed = position;
-          vec3 objectNormal = normal;
-          #include <skinbase_vertex>
-          #include <skinnormal_vertex>
-          #include <skinning_vertex>
-          vec3 N = normalize(normalMatrix*objectNormal);
-          vec3 root = (modelViewMatrix*vec4(transformed,1.)).xyz;
-          float t = uv.x + .008*sin(position.y*11.+position.z*8.);
-          float h = 0.;
-          float brightness = .42;
-          #ifdef HAIR
-            h = strand.x;
-            float r = strand.z;
-            float a = strand.w;
-            t += .014*cos(a);
-            vec3 jitter = vec3(cos(a),sin(a),sin(3.*a));
-            vec3 flow = vec3(.26*sin(8.*position.y+position.x*5.),-.38,.16*cos(position.x*9.));
-            flow.x += .09*sin(clock*2.+uv.x*12.);
-            vec3 dir = normalize(N + mat3(modelViewMatrix)*(flow+.31*jitter));
-            float len = lengthScale*(.56+.55*r);
-            vec3 bend = vec3(0.,-.28,0.);
-            root += len*h*(dir+bend*h);
-            // Widen the ribbon perpendicular to its projected direction.
-            vec2 d = (dir+bend*2.*h).xy;
-            root.xy += vec2(-d.y,d.x)/max(.001,length(d))*strand.y*.007;
-            brightness = (.38+1.05*h)*(.67+.56*fract(a*15.));
-          #endif
-          float stripe = smoothstep(.1,.48,cos(t*31.4));
-          vec3 color = mix(coat,band,stripe);
-          color = mix(color,tip,smoothstep(.817,.846,t));
-          float diffuse = max(0.,dot(N,normalize(vec3(-.55,.78,.42))));
-          float rim = pow(1.-abs(N.z),3.);
-          shade = color*brightness*(.46+1.14*diffuse+.46*rim)
-                + vec3(1.,.82,.63)*rim*.14*h;
-          gl_Position = projectionMatrix*vec4(root,1.);
-        }`,
-      fragmentShader: `
-        varying vec3 shade;
-        void main(){
-          gl_FragColor = vec4(shade,1.);
-          #include <colorspace_fragment>
-        }`
-    })
+    const m = new THREE.MeshBasicNodeMaterial({side:hair ? THREE.DoubleSide : THREE.FrontSide})
+    const profile = attribute('profile','vec2')
+    const strand = attribute('strand','vec2')
+    const h = hair ? profile.x : float(0)
+    const a = strand.y
+    const p = positionGeometry
+    const view = mat3(modelViewMatrix)
+    const N = view.mul(normalLocal).normalize()
+    if (hair) {
+      const jitter = vec3(cos(a),sin(a),sin(a.mul(3)))
+      const wind = sin(clock.mul(2).add(uv().x.mul(12))).mul(.09)
+      const flow = vec3(sin(p.y.mul(8).add(p.x.mul(5))).mul(.26).add(wind),-.38,cos(p.x.mul(9)).mul(.16))
+      const dir = N.add(view.mul(flow.add(jitter.mul(.31)))).normalize()
+      const len = lengthScale.mul(strand.x.mul(.55).add(.56))
+      const lag = history.toAttribute().xyz.sub(positionLocal)
+      const bend = view.mul(lag.mul(3.5).add(vec3(0,-.28,0)))
+      const d = dir.add(bend.mul(h).mul(2)).xy
+      const width = vec2(d.y.negate(),d.x).div(d.length().max(.001)).mul(profile.y).mul(.007)
+      const offset = dir.add(bend.mul(h)).mul(len).mul(h).add(vec3(width,0))
+      m.positionNode = positionLocal.add(view.transpose().mul(offset))
+    }
+    const brightness = hair ? h.mul(1.05).add(.38).mul(fract(a.mul(15)).mul(.56).add(.67)) : float(.42)
+    const t = uv().x.add(sin(p.y.mul(11).add(p.z.mul(8))).mul(.008)).add(hair ? cos(a).mul(.014) : 0)
+    const stripe = smoothstep(.1,.48,cos(t.mul(31.4)))
+    const color = mix(mix(coat,band,stripe),tip,smoothstep(.817,.846,t))
+    const diffuse = N.dot(vec3(-.55,.78,.42).normalize()).max(0)
+    const rim = N.z.abs().oneMinus().max(0).pow(3)
+    m.colorNode = varying(color.mul(brightness).mul(diffuse.mul(1.14).add(.46).add(rim.mul(.46)))
+      .add(vec3(1,.82,.63).mul(rim).mul(.14).mul(h)))
+    return m
   }
   if (!Array.isArray(body.material)) body.material.dispose()
   body.material = material(false)
@@ -108,7 +109,14 @@ export function addFur(body: THREE.SkinnedMesh) {
   body.add(fur)
   fur.bind(body.skeleton,body.bindMatrix)
   fur.frustumCulled = false
-  return {fur, uniforms, setDensity(percent:number){
-    g.setDrawRange(0,Math.round(count*percent/100)*9)
+  function step(renderer:THREE.WebGPURenderer, delta:number) {
+    body.updateMatrixWorld(true)
+    body.skeleton.update()
+    matrices.forEach((m,i)=>m.fromArray(body.skeleton.boneMatrices!,i*16))
+    dt.value = delta
+    renderer.compute(simulate)
+  }
+  return {fur, uniforms, step, setDensity(percent:number){
+    g.instanceCount = Math.round(count*percent/100)
   }}
 }

@@ -1,4 +1,4 @@
-import * as THREE from 'three'
+import * as THREE from 'three/webgpu'
 
 const V = THREE.Vector3
 const path = new THREE.CatmullRomCurve3([

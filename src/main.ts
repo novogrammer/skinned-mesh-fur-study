@@ -1,5 +1,5 @@
 import './style.css'
-import * as THREE from 'three'
+import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createTail } from './tail'
 import { addFur } from './fur'
@@ -27,7 +27,11 @@ app.innerHTML = `
   <aside>ドラッグで回転　/　スクロールでズーム</aside>`
 
 const stage = document.querySelector<HTMLElement>('#stage')!
-const renderer = new THREE.WebGLRenderer({antialias:true,alpha:true})
+const forceWebGL = new URLSearchParams(location.search).get('backend') === 'webgl'
+const renderer = new THREE.WebGPURenderer({antialias:true,alpha:true,forceWebGL})
+await renderer.init()
+const backend = 'isWebGPUBackend' in renderer.backend ? 'WebGPU' : 'WebGL 2'
+document.querySelector('small')!.textContent = 'SKINNED MESH / ' + backend
 stage.append(renderer.domElement)
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(32,1,0.1,60)
@@ -39,7 +43,7 @@ orbit.maxDistance = 18
 orbit.enableDamping = true
 const {mesh,animate} = createTail()
 scene.add(mesh)
-const {fur, uniforms, setDensity} = addFur(mesh)
+const {fur, uniforms, step, setDensity} = addFur(mesh)
 
 function resize(){
   const {clientWidth:w,clientHeight:h} = stage
@@ -81,7 +85,9 @@ function update(el:HTMLInputElement){
   el.parentElement!.querySelector('output')!.value = length ? (value/100).toFixed(2) : value+'%'
   el.style.setProperty('--fill',100*(value-1)/(Number(el.max)-1)+'%')
 }
+let initialize = true
 function reset(){
+  initialize = true
   orbit.reset()
   resize()
   time = 0
@@ -98,10 +104,13 @@ document.querySelector<HTMLButtonElement>('#reset')!.onclick = reset
 reset()
 let last = performance.now()
 renderer.setAnimationLoop(now=>{
-  if(playing) time += Math.min((now-last)/1000,0.06)
+  const delta = playing ? THREE.MathUtils.clamp((now-last)/1000,0,0.06) : 0
+  time += delta
   last = now
   uniforms.clock.value = time
   animate(time)
+  if (initialize || delta > 0) step(renderer,initialize ? 0 : delta)
+  initialize = false
   orbit.update()
   renderer.render(scene,camera)
 })
