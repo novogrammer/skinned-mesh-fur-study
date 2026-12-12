@@ -45,15 +45,24 @@ export function addFur(body: THREE.SkinnedMesh) {
   g.setIndex([0,1,2,2,1,3,2,3,4])
 
   // Transform feedback can only update the current instance. Keep the input
-  // and its lagged position in independent vec4 streams, with no scatter writes.
+  // and three state buffers within WebGL 2's minimum of four separate outputs.
   const rest = instancedArray(roots,'vec4')
-  const history = instancedArray(count,'vec4')
+  const previousRoot = instancedArray(count,'vec4')
+  const displacement = instancedArray(count,'vec4')
+  const velocity = instancedArray(count,'vec4')
+  const physics = {
+    stiffness: uniform(150), damping: uniform(12), gravity: uniform(9.8),
+    inertia: uniform(.75), wind: uniform(3)
+  }
+  const clock = uniform(0)
   const matrices = body.skeleton.bones.map(()=>new THREE.Matrix4())
   const bones = uniformArray(matrices,'mat4' as const)
   const dt = uniform(0)
   const simulate = Fn(()=>{
     const root = rest.element(instanceIndex)
-    const state = history.element(instanceIndex)
+    const prev = previousRoot.element(instanceIndex)
+    const offset = displacement.element(instanceIndex)
+    const speed = velocity.element(instanceIndex)
     const i = uint(root.w.min(joints-1))
     const point = vec4(root.xyz,1)
     const target = mix(
@@ -61,16 +70,32 @@ export function addFur(body: THREE.SkinnedMesh) {
       bones.element(i.add(1)).mul(point).xyz,
       root.w.sub(float(i))
     ).toVar()
-    // Exponential follow. A zero time step initializes both backends at rest.
-    const retention = dt.equal(0).select(0,exp(dt.mul(-10)))
-    state.assign(vec4(mix(target,state.xyz,retention),1))
+    // Spring displacement is relative to the moving root, in model units.
+    // Split the root's motion across four semi-implicit steps (<= 15 ms).
+    const reset = dt.equal(0)
+    const x = reset.select(vec3(0),offset.xyz).toVar()
+    const v = reset.select(vec3(0),speed.xyz).toVar()
+    const travel = reset.select(vec3(0),target.sub(prev.xyz)).mul(physics.inertia).mul(.25).toVar()
+    const gust = sin(clock.mul(2.4).add(root.w)).add(sin(clock.mul(4).add(root.y.mul(3))).mul(.35))
+    const force = vec3(physics.wind.mul(gust),physics.gravity.negate(),0).toVar()
+    const step = dt.mul(.25)
+    const decay = exp(physics.damping.mul(step).negate())
+    for (let j=0; j<4; j++) {
+      x.subAssign(travel)
+      v.addAssign(force.sub(x.mul(physics.stiffness)).mul(step))
+      v.mulAssign(decay)
+      x.addAssign(v.mul(step))
+    }
+    prev.assign(vec4(target,1))
+    offset.assign(vec4(x,0))
+    speed.assign(vec4(v,0))
   })().compute(count)
 
   const uniforms = {
-    lengthScale:uniform(0.22), clock:uniform(0),
+    lengthScale:uniform(0.22), clock,
     coat:uniform(new THREE.Color()), band:uniform(new THREE.Color()), tip:uniform(new THREE.Color())
   }
-  const {lengthScale,clock,coat,band,tip} = uniforms
+  const {lengthScale,coat,band,tip} = uniforms
   function material(hair:boolean) {
     const m = new THREE.MeshBasicNodeMaterial({side:hair ? THREE.DoubleSide : THREE.FrontSide})
     const profile = attribute('profile','vec2')
@@ -82,12 +107,12 @@ export function addFur(body: THREE.SkinnedMesh) {
     const N = view.mul(normalLocal).normalize()
     if (hair) {
       const jitter = vec3(cos(a),sin(a),sin(a.mul(3)))
-      const wind = sin(clock.mul(2).add(uv().x.mul(12))).mul(.09)
-      const flow = vec3(sin(p.y.mul(8).add(p.x.mul(5))).mul(.26).add(wind),-.38,cos(p.x.mul(9)).mul(.16))
+      const flow = vec3(sin(p.y.mul(8).add(p.x.mul(5))).mul(.26),-.18,cos(p.x.mul(9)).mul(.16))
       const dir = N.add(view.mul(flow.add(jitter.mul(.31)))).normalize()
       const len = lengthScale.mul(strand.x.mul(.55).add(.56))
-      const lag = history.toAttribute().xyz.sub(positionLocal)
-      const bend = view.mul(lag.mul(3.5).add(vec3(0,-.28,0)))
+      // Limit the deflection so extreme settings cannot stretch the ribbons indefinitely.
+      const motion = displacement.toAttribute().xyz.mul(4)
+      const bend = view.mul(motion.div(motion.length().div(.85).max(1)))
       const d = dir.add(bend.mul(h).mul(2)).xy
       const width = vec2(d.y.negate(),d.x).div(d.length().max(.001)).mul(profile.y).mul(.007)
       const offset = dir.add(bend.mul(h)).mul(len).mul(h).add(vec3(width,0))
@@ -116,7 +141,7 @@ export function addFur(body: THREE.SkinnedMesh) {
     dt.value = delta
     renderer.compute(simulate)
   }
-  return {fur, uniforms, step, setDensity(percent:number){
+  return {fur, uniforms, physics, step, setDensity(percent:number){
     g.instanceCount = Math.round(count*percent/100)
   }}
 }

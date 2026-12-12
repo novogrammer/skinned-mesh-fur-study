@@ -16,11 +16,29 @@ app.innerHTML = `
   <header><svg width="38" height="38" viewBox="0 0 38 38" fill="none" stroke="#ea682a" stroke-width="4" stroke-linecap="round">
   <path d="M3 25Q10 24 14 5 M8 31Q18 27 22 5 M16 33Q26 27 30 9 M26 33Q32 28 35 18"/></svg>
   <div><h1>Fur Study</h1><small>THREE.JS / SKINNED MESH</small></div></header>
+  <div id="stats" aria-label="描画統計" title="頂点数は本体と表示中の毛の合計。三角形数と描画回数には画面出力用の描画も含みます。">
+    <span><b id="fps">–</b> FPS</span><span><b id="vertices"></b> 頂点</span>
+    <span><b id="triangles"></b> 三角形</span><span><b id="calls"></b> Draw calls</span>
+  </div>
   <section>
     <div class="row"><strong>ファー</strong><button id="toggle" role="switch" aria-label="ファー" aria-checked="true"></button></div>
+    <nav aria-label="設定">
+      <button aria-controls="appearance" aria-pressed="true">見た目</button>
+      <button aria-controls="motion" aria-pressed="false">動き</button>
+    </nav>
+    <div id="appearance">
     <label>毛の長さ <output></output><input type="range" min="1" max="40" value="22" id="length"></label>
     <label>密度 <output></output><input type="range" min="1" max="100" value="85" id="density"></label>
     <div class="row">カラー<div id="colors">${palettes.map(([name,c,b])=>`<button aria-label="${name}" title="${name}" style="background:linear-gradient(135deg,${c} 55%,${b} 55%)"></button>`).join('')}</div></div>
+    </div>
+    <div id="motion" hidden>
+      <label>硬さ <output></output><input type="range" min="40" max="400" value="150" id="stiffness"></label>
+      <label>減衰 <output></output><input type="range" min="1" max="40" value="12" id="damping"></label>
+      <label>重力 <output></output><input type="range" min="0" max="25" step="0.1" value="9.8" id="gravity"></label>
+      <label>慣性 <output></output><input type="range" min="0" max="2" step="0.05" value="0.75" id="inertia"></label>
+      <label>風 <output></output><input type="range" min="0" max="30" step="0.5" value="3" id="wind"></label>
+      <label>動作速度 <output></output><input type="range" min="0" max="3" step="0.1" value="1" id="speed"></label>
+    </div>
     <div class="row footer"><button id="play"></button>
     <button id="reset"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>リセット</button></div>
   </section>
@@ -43,7 +61,7 @@ orbit.maxDistance = 18
 orbit.enableDamping = true
 const {mesh,animate} = createTail()
 scene.add(mesh)
-const {fur, uniforms, step, setDensity} = addFur(mesh)
+const {fur, uniforms, physics, step, setDensity} = addFur(mesh)
 
 function resize(){
   const {clientWidth:w,clientHeight:h} = stage
@@ -60,15 +78,24 @@ const toggle = document.querySelector<HTMLButtonElement>('#toggle')!
 const play = document.querySelector<HTMLButtonElement>('#play')!
 const colors = document.querySelectorAll<HTMLButtonElement>('#colors button')
 const sliders = document.querySelectorAll<HTMLInputElement>('input')
-let playing = true, time = 0
+const tabs = document.querySelectorAll<HTMLButtonElement>('nav button')
+tabs.forEach(tab=>tab.onclick = ()=>{
+  tabs.forEach(button=>{
+    const active = button === tab
+    button.setAttribute('aria-pressed',String(active))
+    document.getElementById(button.getAttribute('aria-controls')!)!.hidden = !active
+  })
+})
+let playing = true, time = 0, motionSpeed = 1
 function setPlaying(value:boolean){
   playing = value
   play.innerHTML = playing ? '<i></i>一時停止' : '<i class="paused"></i>再生'
 }
 function setVisible(value:boolean){
+  if (value && !fur.visible) initialize = true
   fur.visible = value
   toggle.setAttribute('aria-checked',String(value))
-  sliders.forEach(el=>el.disabled = !value)
+  sliders.forEach(el=>el.disabled = !value && el.id !== "speed")
 }
 function selectColor(i:number){
   const [,base,band,tip] = palettes[i]
@@ -79,18 +106,29 @@ function selectColor(i:number){
 }
 function update(el:HTMLInputElement){
   const value = el.valueAsNumber
-  const length = el.id==='length'
-  if(length) uniforms.lengthScale.value = value/100
-  else setDensity(value)
-  el.parentElement!.querySelector('output')!.value = length ? (value/100).toFixed(2) : value+'%'
-  el.style.setProperty('--fill',100*(value-1)/(Number(el.max)-1)+'%')
+  let text = el.value
+  if (el.id === 'length') {
+    uniforms.lengthScale.value = value/100
+    text = (value/100).toFixed(2)
+  } else if (el.id === 'density') {
+    setDensity(value)
+    text += '%'
+  } else if (el.id === 'speed') {
+    motionSpeed = value
+    text = value.toFixed(1)+'×'
+  } else {
+    physics[el.id as keyof typeof physics].value = value
+  }
+  el.parentElement!.querySelector('output')!.value = text
+  const min = Number(el.min)
+  el.style.setProperty('--fill',100*(value-min)/(Number(el.max)-min)+'%')
 }
 let initialize = true
 function reset(){
   initialize = true
   orbit.reset()
   resize()
-  time = 0
+  time = uniforms.clock.value = 0
   setPlaying(!matchMedia('(prefers-reduced-motion: reduce)').matches)
   setVisible(true)
   selectColor(0)
@@ -102,15 +140,36 @@ toggle.onclick = ()=>setVisible(!fur.visible)
 play.onclick = ()=>setPlaying(!playing)
 document.querySelector<HTMLButtonElement>('#reset')!.onclick = reset
 reset()
-let last = performance.now()
+let last = performance.now(), sampleStart = last, frames = 0
+const fps = document.getElementById('fps')!
+const vertices = document.getElementById('vertices')!
+const triangles = document.getElementById('triangles')!
+const calls = document.getElementById('calls')!
+let lastCount = -1
+function updateStats(now:number) {
+  frames++
+  if (now-sampleStart >= 500) {
+    fps.textContent = String(Math.round(frames*1000/(now-sampleStart)))
+    frames = 0
+    sampleStart = now
+  }
+  const count = fur.visible ? fur.geometry.instanceCount : 0
+  if (count === lastCount) return
+  lastCount = count
+  const total = mesh.geometry.getAttribute('position').count + count*fur.geometry.getAttribute('profile').count
+  vertices.textContent = total.toLocaleString()
+  triangles.textContent = renderer.info.render.triangles.toLocaleString()
+  calls.textContent = String(renderer.info.render.drawCalls)
+}
 renderer.setAnimationLoop(now=>{
   const delta = playing ? THREE.MathUtils.clamp((now-last)/1000,0,0.06) : 0
-  time += delta
+  time += delta * motionSpeed
   last = now
-  uniforms.clock.value = time
+  uniforms.clock.value += delta
   animate(time)
-  if (initialize || delta > 0) step(renderer,initialize ? 0 : delta)
+  if (fur.visible && (initialize || delta > 0)) step(renderer,initialize ? 0 : delta)
   initialize = false
   orbit.update()
   renderer.render(scene,camera)
+  updateStats(now)
 })
